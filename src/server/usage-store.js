@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -13,6 +14,7 @@ import lockfile from "proper-lockfile";
 const STORE_VERSION = 1;
 const DEFAULT_LOCK_STALE_MS = 30_000;
 const FINISHED_STATUSES = new Set(["completed", "failed", "cancelled"]);
+const PENDING_FILE = /^[a-f0-9]{64}\.json$/;
 
 function now() {
   return new Date().toISOString();
@@ -45,10 +47,10 @@ function usageFrom(task) {
   };
 }
 
-function emptyState(timestamp = now()) {
+function emptyState(generation = randomUUID(), timestamp = now()) {
   return {
     version: STORE_VERSION,
-    generation: randomUUID(),
+    generation,
     resetAt: timestamp,
     updatedAt: timestamp,
     taskCount: 0,
@@ -90,6 +92,9 @@ function storedState(value) {
   if (Number.isNaN(Date.parse(value.resetAt)) || Number.isNaN(Date.parse(value.updatedAt))) {
     throw new Error("The usage store timestamp is invalid.");
   }
+  const pendingApplied = Array.isArray(value.pendingApplied)
+    ? value.pendingApplied.filter((name) => typeof name === "string" && PENDING_FILE.test(name))
+    : [];
   return {
     version: STORE_VERSION,
     generation: value.generation,
@@ -107,6 +112,7 @@ function storedState(value) {
     totalTokens: counter(value.totalTokens),
     models: aggregateMap(value.models),
     credentials: aggregateMap(value.credentials),
+    ...(pendingApplied.length ? { pendingApplied } : {}),
   };
 }
 
@@ -135,13 +141,57 @@ function addUsage(record, usage, { incrementTasks = true } = {}) {
   return target;
 }
 
+function copyState(state) {
+  return { ...state, updatedAt: now(), models: { ...state.models }, credentials: { ...state.credentials } };
+}
+
+function applyChange(state, change) {
+  if (change.kind === "created") {
+    state.taskCount += 1;
+    if (change.modelKey) state.models[change.modelKey] = addModelTask(state.models[change.modelKey]);
+    return;
+  }
+  if (change.status === "completed") state.completedCount += 1;
+  else if (change.status === "failed") state.failedCount += 1;
+  else state.cancelledCount += 1;
+  const { usage, modelKey, credentialId } = change;
+  state.models[modelKey] = addUsage(state.models[modelKey], usage, { incrementTasks: change.incrementModelTasks });
+  if (credentialId) state.credentials[credentialId] = addUsage(state.credentials[credentialId], usage);
+  if (usage.reported) {
+    state.tasksWithUsage += 1;
+    state.inputTokens += usage.inputTokens;
+    state.cachedInputTokens += usage.cachedInputTokens;
+    state.outputTokens += usage.outputTokens;
+    state.reasoningOutputTokens += usage.reasoningOutputTokens;
+    state.totalTokens += usage.totalTokens;
+  }
+}
+
+function writeJson(file, value) {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(temporary, file);
+  } finally {
+    try { rmSync(temporary, { force: true }); } catch { /* A completed rename already committed the write. */ }
+  }
+}
+
+function pendingFileName(change, taskId) {
+  const identity = JSON.stringify([change.generation, taskId ?? randomUUID(), change.kind]);
+  return `${createHash("sha256").update(identity).digest("hex")}.json`;
+}
+
 export class UsageStore {
   constructor(options = {}) {
     this.filePath = options.filePath ? path.resolve(options.filePath) : null;
+    this.pendingPath = this.filePath ? `${this.filePath}.pending` : null;
     this.lockStaleMs = Number.isFinite(options.lockStaleMs)
       ? Math.max(5_000, Number(options.lockStaleMs))
       : DEFAULT_LOCK_STALE_MS;
-    this.state = emptyState();
+    // Writers can agree on the first generation even before the file exists.
+    this.state = emptyState(this.filePath ? "initial" : undefined);
     this.#load();
   }
 
@@ -155,14 +205,90 @@ export class UsageStore {
   }
 
   #persist(state) {
-    if (!this.filePath) return;
-    mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
+    if (this.filePath) writeJson(this.filePath, state);
+  }
+
+  #pendingFiles() {
+    if (!this.pendingPath || !existsSync(this.pendingPath)) return [];
+    return readdirSync(this.pendingPath, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && PENDING_FILE.test(entry.name))
+      .map((entry) => entry.name);
+  }
+
+  #recoverPending() {
+    const files = this.#pendingFiles();
+    const recovered = new Set(this.state.pendingApplied);
+    if (!files.length) {
+      delete this.state.pendingApplied;
+      return recovered;
+    }
+    const next = copyState(this.state);
+    const applied = new Set();
+    const acknowledged = [];
+    let updated = false;
+    for (const name of files) {
+      const file = path.join(this.pendingPath, name);
+      if (recovered.has(name)) {
+        applied.add(name);
+      } else {
+        let change;
+        try {
+          change = JSON.parse(readFileSync(file, "utf8"));
+        } catch {
+          // Leave unreadable entries in place and recover the other tasks.
+          continue;
+        }
+        if (change?.generation === next.generation) {
+          applyChange(next, change);
+          applied.add(name);
+          recovered.add(name);
+          updated = true;
+        }
+      }
+      acknowledged.push(name);
+    }
+    // Commit the counters and replay IDs together before acknowledging the pending files.
+    if (updated) {
+      next.pendingApplied = [...applied];
+      this.#persist(next);
+      this.state = next;
+    }
+    for (const name of acknowledged) {
+      try {
+        rmSync(path.join(this.pendingPath, name), { force: true });
+        applied.delete(name);
+      } catch {
+        // Keep the replay ID until the file can be removed.
+      }
+    }
+    if (applied.size) this.state.pendingApplied = [...applied];
+    else delete this.state.pendingApplied;
+    return recovered;
+  }
+
+  #record(change, taskId) {
+    let committed = false;
     try {
-      writeFileSync(temporaryPath, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      renameSync(temporaryPath, this.filePath);
-    } finally {
-      rmSync(temporaryPath, { force: true });
+      return this.#withWriteLock((recovered) => {
+        change.generation ??= this.state.generation;
+        if (change.generation !== this.state.generation) return false;
+        if (recovered?.size && recovered.has(pendingFileName(change, taskId))) {
+          committed = true;
+          return true;
+        }
+        const next = copyState(this.state);
+        applyChange(next, change);
+        this.#persist(next);
+        this.state = next;
+        committed = true;
+        return true;
+      });
+    } catch (error) {
+      if (committed) return true;
+      if (!this.pendingPath) throw error;
+      change.generation ??= this.generation;
+      writeJson(path.join(this.pendingPath, pendingFileName(change, taskId)), change);
+      return true;
     }
   }
 
@@ -183,7 +309,7 @@ export class UsageStore {
     }
     try {
       this.#load();
-      return callback();
+      return callback(this.#recoverPending());
     } finally {
       release();
     }
@@ -195,58 +321,36 @@ export class UsageStore {
   }
 
   recordCreated(task) {
-    return this.#withWriteLock(() => {
-      const timestamp = now();
-      const modelKey = modelKeyFrom(task);
-      const next = {
-        ...this.state,
-        taskCount: this.state.taskCount + 1,
-        updatedAt: timestamp,
-        models: { ...this.state.models },
-      };
-      if (modelKey) next.models[modelKey] = addModelTask(next.models[modelKey]);
-      this.#persist(next);
-      this.state = next;
-      if (task && typeof task === "object" && modelKey) task.usageModelRecorded = true;
-      return next.generation;
-    });
+    const change = { kind: "created", modelKey: modelKeyFrom(task) };
+    this.#record(change, task?.id);
+    if (task && typeof task === "object" && change.modelKey) task.usageModelRecorded = true;
+    return change.generation;
   }
 
   recordFinished(task, generation) {
-    if (!FINISHED_STATUSES.has(task?.status)) return false;
-    return this.#withWriteLock(() => {
-      if (!generation || generation !== this.state.generation) return false;
-      const usage = usageFrom(task);
-      const next = {
-        ...this.state,
-        updatedAt: now(),
-        models: { ...this.state.models },
-        credentials: { ...this.state.credentials },
-      };
-      if (task.status === "completed") next.completedCount += 1;
-      else if (task.status === "failed") next.failedCount += 1;
-      else next.cancelledCount += 1;
-      const modelKey = modelKeyFrom(task) || "Unknown";
-      next.models[modelKey] = addUsage(next.models[modelKey], usage, {
-        incrementTasks: task.usageModelRecorded !== true,
-      });
-      if (task.credentialId) next.credentials[task.credentialId] = addUsage(next.credentials[task.credentialId], usage);
-      if (usage.reported) {
-        next.tasksWithUsage += 1;
-        next.inputTokens += usage.inputTokens;
-        next.cachedInputTokens += usage.cachedInputTokens;
-        next.outputTokens += usage.outputTokens;
-        next.reasoningOutputTokens += usage.reasoningOutputTokens;
-        next.totalTokens += usage.totalTokens;
-      }
-      this.#persist(next);
-      this.state = next;
-      return true;
-    });
+    if (!generation || !FINISHED_STATUSES.has(task?.status)) return false;
+    return this.#record({
+      generation,
+      kind: "finished",
+      status: task.status,
+      modelKey: modelKeyFrom(task) || "Unknown",
+      incrementModelTasks: task.usageModelRecorded !== true,
+      credentialId: task.credentialId,
+      usage: usageFrom(task),
+    }, task.id);
   }
 
   snapshot(options = {}) {
     this.#load();
+    try {
+      if (this.#pendingFiles().length) this.#withWriteLock(() => {});
+    } catch {
+      // Another writer may still hold the lock. The next read or write can retry.
+    }
+    return this.#snapshot(options);
+  }
+
+  #snapshot(options = {}) {
     const finishedCount = this.state.completedCount + this.state.failedCount + this.state.cancelledCount;
     return {
       resetAt: this.state.resetAt,
@@ -290,7 +394,7 @@ export class UsageStore {
       const next = emptyState();
       this.#persist(next);
       this.state = next;
-      return this.snapshot();
+      return this.#snapshot();
     });
   }
 }

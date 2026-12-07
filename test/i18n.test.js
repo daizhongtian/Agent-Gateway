@@ -35,6 +35,16 @@ test('desktop catalog translates variable count and status messages', () => {
   assert.equal(catalog.translateDynamic('Running · task-1', 'ja'), '実行中 · task-1');
 });
 
+test('desktop setup and key testing have labels in every supported UI language', () => {
+  const catalog = loadCatalog();
+  for (const { code } of catalog.languages.filter(({ code }) => code !== 'zh')) {
+    for (const label of ['网关总览', '模型连接', '创建 Gateway Key', '外部调用 Token', '发送测试消息', '测试成功']) {
+      const translation = catalog.translateWorkspace(label, code);
+      assert.ok(translation && translation !== label, `${code}: ${label}`);
+    }
+  }
+});
+
 test('platform homepage link is translated in every non-Chinese language', () => {
   const catalog = loadCatalog();
   assert.equal(catalog.translate('平台首页', 'en', 'Platform homepage'), 'Platform homepage');

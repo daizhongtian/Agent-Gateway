@@ -44,3 +44,18 @@ test("window closing minimizes only for an enabled normal user close", () => {
   assert.equal(shouldMinimizeWindowToTray({ preferences: enabled, smokeTest: true }), false);
   assert.equal(shouldMinimizeWindowToTray({ preferences: DEFAULT_DESKTOP_PREFERENCES }), false);
 });
+
+test("self-hosted address and network scope persist alongside other preferences", (t) => {
+  const root = temporaryUserData(t);
+  saveDesktopPreferences(root, {
+    minimizeToTray: true, port: 4320,
+    platformConnection: { scope: "lan", baseUrl: "https://platform.office.internal/" },
+  });
+  assert.deepEqual(loadDesktopPreferences(root), {
+    minimizeToTray: true, port: 4320,
+    platformConnection: { scope: "lan", baseUrl: "https://platform.office.internal" },
+  });
+  assert.equal(normalizeDesktopPreferences({
+    platformConnection: { scope: "lan", baseUrl: "http://platform.office.internal" },
+  }).platformConnection, undefined);
+});

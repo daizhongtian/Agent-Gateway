@@ -28,6 +28,7 @@ import {
   tooManyRequests,
 } from "./errors.js";
 import { resolveModel, supportsModelEffort } from "./models.js";
+import { normalizeProvider } from "./providers.js";
 
 const STORE_VERSION = 1;
 const KEY_PREFIX = "ccc_live_";
@@ -106,27 +107,29 @@ function safeName(value, fallback) {
   return value.trim();
 }
 
-function normalizePreset(input = {}, { catalogOnly = true } = {}) {
+function normalizePreset(input = {}, { catalogOnly = true, resolve = resolveModel } = {}) {
+  let provider;
   let model;
   let effort;
   let speed;
   let permission;
   try {
-    model = resolveModel(input.model);
-    effort = normalizeEffort(input.effort ?? "high");
-    if (!supportsModelEffort(model, effort)) {
+    provider = normalizeProvider(input.provider);
+    model = catalogOnly ? resolve(input.model, provider) : resolveModel(input.model);
+    effort = normalizeEffort(input.effort ?? model?.defaultEffort ?? (provider === "claude" ? "none" : "high"));
+    if (catalogOnly && model && !model.custom && !supportsModelEffort(model, effort)) {
       throw new RangeError(`${model.label} does not support ${effort} reasoning effort.`);
     }
     speed = normalizeSpeed(input.speed ?? "standard");
-    permission = normalizePermission(input.permission ?? "workspace-write");
+    permission = normalizePermission(input.permission ?? (provider === "claude" ? "read-only" : "workspace-write"));
   } catch (error) {
     throw badRequest(
       "INVALID_API_KEY_PRESET",
       error instanceof Error ? error.message : "The API key preset is invalid.",
     );
   }
-  if (catalogOnly && model.custom) {
-    throw badRequest("MODEL_NOT_AVAILABLE", "Choose a model from the current Codex model catalog.");
+  if (catalogOnly && (!model || model.custom)) {
+    throw badRequest("MODEL_NOT_AVAILABLE", "Choose an available model from the selected provider.");
   }
   if (permission === "danger-full-access") {
     throw badRequest(
@@ -134,9 +137,15 @@ function normalizePreset(input = {}, { catalogOnly = true } = {}) {
       "Gateway API keys can use read-only or workspace-write permission only.",
     );
   }
+  if (provider === "claude" && (permission !== "read-only" || speed !== "standard" || effort !== "none")) {
+    throw badRequest("CLAUDE_SETTINGS_UNSUPPORTED", "Claude keys use read-only project access and default model settings.");
+  }
   return {
+    provider,
     model: model.id,
-    modelLabel: model.label,
+    modelLabel: !catalogOnly && typeof input.modelLabel === "string" && input.modelLabel.trim()
+      ? input.modelLabel
+      : model.label,
     effort,
     speed,
     permission,
@@ -219,6 +228,7 @@ function publicRecord(record) {
 export class ApiKeyStore {
   constructor(options = {}) {
     this.filePath = options.filePath ? path.resolve(options.filePath) : null;
+    this.resolveModel = options.resolveModel ?? ((value, provider) => resolveModel(value, provider === "claude" ? [] : undefined));
     this.lockStaleMs = Number.isFinite(options.lockStaleMs)
       ? Math.max(5_000, Number(options.lockStaleMs))
       : DEFAULT_LOCK_STALE_MS;
@@ -367,7 +377,7 @@ export class ApiKeyStore {
       throw badRequest("INVALID_API_KEY", "The request body must be an object.");
     }
     const ownerId = context.ownerId ?? "local-desktop";
-    const preset = normalizePreset(input);
+    const preset = normalizePreset(input, { resolve: this.resolveModel });
     const tokenLimit = normalizedTokenLimit(input.tokenLimit);
     const expiresAt = normalizedExpiresAt(input.expiresAt, { requireFuture: true });
     const secret = `${KEY_PREFIX}${randomBytes(32).toString("base64url")}`;

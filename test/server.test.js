@@ -7,6 +7,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { strToU8, zipSync } from "fflate";
+import lockfile from "proper-lockfile";
 import { WebSocket } from "ws";
 import { startServer } from "../src/server/app.js";
 import { ApiKeyStore } from "../src/server/api-key-store.js";
@@ -15,8 +16,10 @@ import { loadServerConfig } from "../src/server/config.js";
 import { ProjectRegistry } from "../src/server/projects.js";
 import { MODELS } from "../src/server/models.js";
 import { createAesSecretProtector } from "../src/server/secret-protector.js";
+import { startStandaloneServer } from "../src/server/start-standalone.js";
 import { TaskManager } from "../src/server/task-manager.js";
 import { UsageStore } from "../src/server/usage-store.js";
+import { executeClaudeTask } from "../src/runner/claude-agent.js";
 import { CodexRunner, RunnerCancelledError, RunnerTimeoutError } from "../src/runner/codex-runner.js";
 import { executeCodexTask, resolvePackagedCodexRuntime } from "../src/runner/worker.js";
 import { normalizeApprovalPolicy, redactSecrets } from "../src/runner/protocol.js";
@@ -1400,6 +1403,179 @@ test("gateway Host can be disabled, disconnects API clients, and persists withou
   }
 });
 
+test("synced Codex models can be bound to keys and a saved preset survives catalog changes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-model-catalog-"));
+  const storePath = path.join(root, "gateway-api-keys.json");
+  const runner = new ModelRecordingRunner();
+  const handle = await startServer({ mode: "desktop", port: 0, apiKeyStorePath: storePath, runner });
+  const models = [
+    { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", default: true, defaultEffort: "low", efforts: ["low", "medium"] },
+    { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", defaultEffort: "medium", efforts: ["medium", "max"] },
+  ];
+  const createKey = (model, effort) => jsonRequest(handle.url, "/api/v1/api-keys", {
+    method: "POST",
+    body: { model, effort, permission: "read-only" },
+  });
+
+  try {
+    const unavailable = await createKey("gpt-6.2-sol");
+    assert.equal(unavailable.response.status, 400);
+    assert.equal(unavailable.payload.error.code, "MODEL_NOT_AVAILABLE");
+
+    handle.modelCatalog.replace(models);
+    const catalog = await jsonRequest(handle.url, "/api/v1/models");
+    assert.deepEqual(catalog.payload.models, models);
+    assert.equal((await createKey("gpt-6.2-sol", "max")).response.status, 400);
+
+    const sol = await createKey("gpt-6.2-sol");
+    const astra = await createKey("gpt-6.2-astra", "max");
+    assert.equal(sol.response.status, 201);
+    assert.equal(sol.payload.preset.effort, "low");
+    assert.equal(astra.response.status, 201);
+    assert.equal(astra.payload.preset.model, "gpt-6.2-astra");
+
+    handle.modelCatalog.replace();
+    const persisted = new ApiKeyStore({ filePath: storePath }).resolve(astra.payload.key);
+    assert.equal(persisted.taskPreset.modelLabel, "GPT-6.2-Astra");
+    assert.equal(persisted.taskPreset.effort, "max");
+
+    const headers = { authorization: `Bearer ${astra.payload.key}` };
+    const boundCatalog = await jsonRequest(handle.url, "/v1/models", { headers });
+    assert.deepEqual(boundCatalog.payload.data.map(({ id }) => id), ["gpt-6.2-astra"]);
+    const completion = await jsonRequest(handle.url, "/v1/responses", {
+      method: "POST",
+      headers,
+      body: { model: "gpt-6.2-astra", input: "Check model settings" },
+    });
+    assert.equal(completion.response.status, 200);
+    assert.equal(runner.calls[0].model, "gpt-6.2-astra");
+    assert.equal(runner.calls[0].effort, "max");
+  } finally {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex and Claude Gateway keys resolve to separate models and executors", async () => {
+  const runner = new ModelRecordingRunner();
+  const handle = await startServer({ mode: "desktop", port: 0, runner });
+  try {
+    const claudeModel = "claude-haiku-5-5";
+    handle.providerModels.get("claude").replace([
+      { id: claudeModel, label: "Claude Haiku 5.5", defaultEffort: "none", efforts: ["none"] },
+    ]);
+    for (const [provider, model] of [["codex", "gpt-5.6-sol"], ["claude", claudeModel]]) {
+      const keyResponse = await jsonRequest(handle.url, "/api/v1/api-keys", {
+        method: "POST",
+        body: { provider, model, permission: "read-only" },
+      });
+      assert.equal(keyResponse.response.status, 201);
+      assert.equal(keyResponse.payload.preset.provider, provider);
+      const headers = { authorization: `Bearer ${keyResponse.payload.key}` };
+      const list = await jsonRequest(handle.url, "/v1/models", { headers });
+      assert.deepEqual(list.payload.data.map(({ id }) => id), [model]);
+      const call = await jsonRequest(handle.url, "/v1/responses", {
+        method: "POST", headers, body: { model, input: "Return one reply." },
+      });
+      assert.equal(call.response.status, 200);
+      assert.equal(call.payload.model, model);
+      assert.equal(call.payload.output[0].content[0].text, `completed with ${model}`);
+      const other = provider === "claude" ? "codex" : "claude";
+      const rejected = await jsonRequest(handle.url, "/api/v1/external/tasks", {
+        method: "POST", headers, body: { provider: other, prompt: "Invalid provider override", projectless: true },
+      });
+      assert.equal(rejected.response.status, 409);
+    }
+    assert.deepEqual(runner.calls.map(({ provider, model }) => [provider, model]), [
+      ["codex", "gpt-5.6-sol"], ["claude", claudeModel],
+    ]);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("failed Claude tasks count reported tokens toward dashboard and key limits across restart", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-claude-usage-"));
+  const claudeModel = "claude-haiku-5-5";
+  const modelLabel = "Haiku 5.5";
+  let executions = 0;
+  const options = {
+    mode: "desktop",
+    port: 0,
+    usageStorePath: path.join(root, "usage.json"),
+    apiKeyStorePath: path.join(root, "keys.json"),
+    apiKeySecretProtector: createAesSecretProtector("test-key-from-claude-usage-regression"),
+    runner: {
+      run(task, { onEvent }) {
+        executions += 1;
+        return {
+          cancel: () => false,
+          promise: executeClaudeTask(task, {
+            environment: { ANTHROPIC_API_KEY: "fixture-key" },
+            emit: onEvent,
+            loadSdk: async () => ({
+              async *query() {
+                yield {
+                  type: "result", subtype: "error_max_turns", is_error: true, errors: ["Turn limit reached"],
+                  usage: { input_tokens: 17, cache_creation_input_tokens: 11, cache_read_input_tokens: 7, output_tokens: 9 },
+                };
+              },
+            }),
+          }),
+        };
+      },
+      async close() {},
+    },
+  };
+  let handle;
+  try {
+    handle = await startServer(options);
+    handle.providerModels.get("claude").replace([
+      { id: claudeModel, label: modelLabel, defaultEffort: "none", efforts: ["none"] },
+    ]);
+    const key = await jsonRequest(handle.url, "/api/v1/api-keys", {
+      method: "POST",
+      body: { provider: "claude", model: claudeModel, tokenLimit: 44 },
+    });
+    assert.equal(key.response.status, 201);
+    const headers = { authorization: `Bearer ${key.payload.key}` };
+    const createTask = () => jsonRequest(handle.url, "/api/v1/external/tasks", {
+      method: "POST", headers, body: { prompt: "Check failure accounting.", projectless: true },
+    });
+    const created = await createTask();
+    assert.equal(created.response.status, 202);
+    const failed = await waitForExternalTask(handle.url, created.payload.id, headers);
+    assert.equal(failed.status, "failed");
+    assert.deepEqual(failed.usage, {
+      input_tokens: 35, cached_input_tokens: 7, output_tokens: 9, reasoning_output_tokens: 0,
+    });
+    const { payload: dashboard } = await jsonRequest(handle.url, "/api/v1/usage");
+    assert.deepEqual([dashboard.failedCount, dashboard.tasksWithUsage, dashboard.totalTokens], [1, 1, 44]);
+    assert.equal(dashboard.models.find(({ model }) => model === modelLabel)?.totalTokens, 44);
+    assert.equal(dashboard.credentials.find(({ credentialId }) => credentialId === key.payload.id)?.totalTokens, 44);
+    assert.equal((await createTask()).response.status, 429);
+    assert.equal(executions, 1);
+
+    await handle.close();
+    handle = await startServer(options);
+    assert.deepEqual((await jsonRequest(handle.url, "/api/v1/usage")).payload, dashboard);
+    const reset = await jsonRequest(handle.url, "/api/v1/usage/reset", { method: "POST" });
+    assert.equal(reset.response.status, 200);
+    assert.equal(reset.payload.totalTokens, 0);
+    const { payload: stored } = await jsonRequest(handle.url, "/api/v1/api-keys");
+    assert.deepEqual(stored.apiKeys.map(({ preset, tokensUsed, limitReached }) => ({ provider: preset.provider, tokensUsed, limitReached })), [
+      { provider: "claude", tokensUsed: 44, limitReached: true },
+    ]);
+    assert.equal((await createTask()).response.status, 429);
+    assert.equal(executions, 1);
+  } finally {
+    await handle?.close();
+    if (path.dirname(path.resolve(root)) === path.resolve(os.tmpdir()) && path.basename(root).startsWith("gateway-claude-usage-")) {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("gateway API keys persist as hashes plus encrypted secrets, lock presets, and delete permanently", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "codex-control-api-keys-"));
   const storePath = path.join(root, "gateway-api-keys.json");
@@ -2131,6 +2307,182 @@ test("gateway key deletion propagates to tasks, SSE, and WebSockets in another s
     await Promise.allSettled([first.close(), second.close()]);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Gateway key budget and expiration reject invalid limits before saving", () => {
+  const store = new ApiKeyStore();
+  const base = { model: "gpt-5.6-sol", permission: "read-only" };
+  for (const tokenLimit of [-1, 0.5, 1_000_000_000_001]) {
+    assert.throws(() => store.create({ ...base, tokenLimit }), { code: "INVALID_API_KEY_TOKEN_LIMIT" });
+  }
+  for (const expiresAt of [1, "2026-99-99T12:00:00Z", "2000-01-01T00:00:00Z"]) {
+    assert.throws(() => store.create({ ...base, expiresAt }), { code: "INVALID_API_KEY_EXPIRATION" });
+  }
+  assert.deepEqual(store.list(), []);
+  const key = store.create({ ...base, tokenLimit: 50, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  assert.equal(key.tokenLimit, 50);
+  assert.equal(store.resolve(key.key).apiKeySettings.tokensRemaining, 50);
+});
+
+test("headless startup discovers model catalogs and serves each provider through its own Gateway key", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-headless-models-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const models = {
+    codex: { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", defaultEffort: "high", efforts: ["high"] },
+    claude: { id: "claude-fixture-haiku", label: "Haiku", defaultEffort: "none", efforts: ["none"] },
+  };
+  const runner = new ModelRecordingRunner();
+  const handle = await startStandaloneServer({
+    env: {},
+    port: 0,
+    runner,
+    usageStorePath: path.join(root, "usage.json"),
+    apiKeyStorePath: path.join(root, "keys.json"),
+    scratchRoot: path.join(root, "scratch"),
+    attachmentUploadRoot: path.join(root, "attachments"),
+    getClaudeApiKey: () => "fixture-claude-key",
+    loadCodexModels: async () => [models.codex],
+    loadClaudeModels: async (apiKey) => {
+      assert.equal(apiKey, "fixture-claude-key");
+      return [models.claude];
+    },
+  });
+  try {
+    const catalog = await jsonRequest(handle.url, "/api/v1/models");
+    assert.deepEqual(catalog.payload.models.map(({ id }) => id), [models.codex.id, models.claude.id]);
+    for (const [provider, model] of Object.entries(models)) {
+      const { response: created, payload } = await jsonRequest(handle.url, "/api/v1/api-keys", {
+        method: "POST", body: { provider, model: model.id, permission: "read-only" },
+      });
+      assert.equal(created.status, 201);
+      const { response, payload: result } = await jsonRequest(handle.url, "/v1/responses", {
+        method: "POST",
+        headers: { authorization: `Bearer ${payload.key}` },
+        body: { model: model.id, input: "One test reply" },
+      });
+      assert.equal(response.status, 200);
+      assert.equal(result.model, model.id);
+      assert.equal(runner.calls.at(-1).provider, provider);
+    }
+  } finally {
+    await handle.close();
+  }
+});
+
+test("headless model discovery falls back on a Codex error and skips Claude without a credential", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-headless-fallback-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let claudeCalls = 0;
+  const warnings = [];
+  const handle = await startStandaloneServer({
+    env: {},
+    port: 0,
+    runner: new FakeRunner(),
+    usageStorePath: path.join(root, "usage.json"),
+    apiKeyStorePath: path.join(root, "keys.json"),
+    getClaudeApiKey: () => "",
+    loadCodexModels: async () => { throw new Error("model list unavailable"); },
+    loadClaudeModels: async () => { claudeCalls += 1; return []; },
+    logger: { warn: (message) => warnings.push(message) },
+  });
+  try {
+    const { response, payload } = await jsonRequest(handle.url, "/api/v1/models");
+    assert.equal(response.status, 200);
+    assert.deepEqual(payload.models.map(({ id }) => id), MODELS.map(({ id }) => id));
+    assert.equal(claudeCalls, 0);
+    assert.equal(warnings.length, 1);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("Gateway API usage is recovered following a busy dashboard write, including after restart", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-usage-write-retry-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const usageStorePath = path.join(root, "usage.json");
+  const apiKeyStorePath = path.join(root, "keys.json");
+  let unlock;
+  const runner = new FakeRunner();
+  const run = runner.run.bind(runner);
+  runner.run = (task, options) => {
+    unlock = lockfile.lockSync(usageStorePath, { realpath: false });
+    return run(task, options);
+  };
+  const options = { mode: "desktop", port: 0, usageStorePath, apiKeyStorePath, scratchRoot: path.join(root, "scratch") };
+  let handle = await startServer({ ...options, runner });
+  try {
+    const key = await jsonRequest(handle.url, "/api/v1/api-keys", {
+      method: "POST", body: { model: "gpt-5.6-sol", permission: "read-only" },
+    });
+    assert.equal(key.response.status, 201);
+    const { response, payload } = await jsonRequest(handle.url, "/v1/responses", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key.payload.key}` },
+      body: { model: "gpt-5.6-sol", input: "One accounting test" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(payload.usage.total_tokens, 12);
+    const whileLocked = await jsonRequest(handle.url, "/api/v1/usage");
+    assert.equal(whileLocked.payload.completedCount, 0);
+    const beforeRestart = await jsonRequest(handle.url, "/api/v1/api-keys");
+    assert.equal(beforeRestart.payload.apiKeys[0].tokensUsed, 12);
+    await handle.close();
+    unlock();
+    unlock = undefined;
+
+    handle = await startServer({ ...options, runner: new FakeRunner() });
+    for (let read = 0; read < 2; read += 1) {
+      const { payload: usage } = await jsonRequest(handle.url, "/api/v1/usage");
+      assert.equal(usage.taskCount, 1);
+      assert.equal(usage.completedCount, 1);
+      assert.equal(usage.totalTokens, 12);
+      assert.equal(usage.credentials[0].totalTokens, 12);
+    }
+  } finally {
+    unlock?.();
+    await handle.close();
+  }
+});
+
+test("deferred task creation and completion are applied once and respect the reset generation", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-usage-replay-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const filePath = path.join(root, "usage.json");
+  const store = new UsageStore({ filePath });
+  const task = { id: "task-1", status: "completed", modelLabel: "Test model", usage: { input_tokens: 4, output_tokens: 9 } };
+  const release = lockfile.lockSync(filePath, { realpath: false });
+  let generation;
+  try {
+    generation = store.recordCreated(task);
+    assert.equal(store.recordFinished(task, generation), true);
+    assert.equal(store.recordFinished(task, generation), true);
+    assert.equal(store.snapshot().taskCount, 0);
+  } finally {
+    release();
+  }
+  const pendingDirectory = `${filePath}.pending`;
+  const pending = await Promise.all((await readdir(pendingDirectory)).map(async (name) => {
+    const file = path.join(pendingDirectory, name);
+    return { file, data: await readFile(file) };
+  }));
+  assert.equal(pending.length, 2);
+  const recovered = new UsageStore({ filePath });
+  assert.equal(recovered.recordFinished(task, generation), true);
+  let usage = recovered.snapshot();
+  assert.equal(usage.taskCount, 1);
+  assert.equal(usage.finishedCount, 1);
+  assert.equal(usage.models[0].tasks, 1);
+  assert.equal(usage.totalTokens, 13);
+
+  // Pending files can still exist if the process exits between commit and cleanup.
+  await Promise.all(pending.map(({ file, data }) => writeFile(file, data)));
+  assert.equal(new UsageStore({ filePath }).snapshot().totalTokens, 13);
+  recovered.reset();
+  await Promise.all(pending.map(({ file, data }) => writeFile(file, data)));
+  usage = recovered.snapshot();
+  assert.equal(usage.taskCount, 0);
+  assert.equal(usage.totalTokens, 0);
+  assert.deepEqual(await readdir(pendingDirectory), []);
 });
 
 test("usage statistics persist beyond 200 tasks and reset generations cleanly", async () => {

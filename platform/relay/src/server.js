@@ -87,6 +87,7 @@ async function handleHttp(request, response) {
   if (!route || PUBLIC_PATHS.get(route.path) !== request.method) {
     return writeError(response, 404, "NOT_FOUND", "The requested Relay route does not exist.");
   }
+  if (route.path === "health") response.setHeader("Access-Control-Allow-Origin", "*");
   const record = agents.get(route.slug);
   if (!record?.ready || record.socket.readyState !== WebSocket.OPEN) {
     return writeError(response, 503, "HOST_OFFLINE", "The Host is offline.");
@@ -99,7 +100,7 @@ async function handleHttp(request, response) {
     return writeError(response, 503, "HOST_OFFLINE", "The Host is offline.");
   }
   if (route.path === "health") {
-    return writeJson(response, 200, { ok: true, online: true, relay: NODE_ID });
+    return writeJson(response, 200, { ok: true, product: "agent-gateway", status: "ok", online: true, relay: NODE_ID });
   }
   if (streams.size >= MAX_GLOBAL_STREAMS || record.streams.size >= MAX_AGENT_STREAMS) {
     response.setHeader("Retry-After", "2");

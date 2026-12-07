@@ -118,6 +118,9 @@ Run only the headless HTTP service:
 npm run server
 ```
 
+At startup the headless service discovers models through the installed Codex
+runtime. Set `ANTHROPIC_API_KEY` to discover the Claude models that key can use.
+
 Platform development has separate Java, Node.js, PostgreSQL, and Docker instructions in [platform/README.md](platform/README.md).
 
 ## Documentation

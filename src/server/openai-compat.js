@@ -55,6 +55,11 @@ function ensureCommonOptions(body) {
   if (body.n !== undefined && body.n !== 1) {
     throw invalidRequest("UNSUPPORTED_PARAMETER", "Only n=1 is supported.", "n");
   }
+  for (const param of ["max_output_tokens", "max_completion_tokens", "max_tokens"]) {
+    if (body[param] !== undefined && body[param] !== null) {
+      throw invalidRequest("UNSUPPORTED_PARAMETER", "Gateway model tasks do not support per-request output token limits.", param);
+    }
+  }
 }
 
 function normalizeFunctionConfiguration(body, endpoint) {
@@ -488,7 +493,7 @@ function responseObject(task, request, options = {}) {
     } : null,
     incomplete_details: null,
     instructions: request.body.instructions ?? null,
-    max_output_tokens: Number.isInteger(request.body.max_output_tokens) ? request.body.max_output_tokens : null,
+    max_output_tokens: null,
     model: task.model,
     output: completed ? completedResponseOutput(task, request) : [],
     parallel_tool_calls: request.functionCalling?.parallel ?? true,
@@ -755,6 +760,9 @@ function startTaskEventBridge(taskManager, taskId, listener) {
 
 function agentMessageDelta(event, state) {
   if (event.type !== "log" && event.type !== "step") return "";
+  if (event.data?.sdkEventType === "item.delta" && typeof event.data?.delta === "string") {
+    return event.data.delta;
+  }
   const item = event.data?.item;
   if (item?.type !== "agent_message" || typeof item.text !== "string") return "";
   const itemId = typeof item.id === "string" ? item.id : "agent-message";
@@ -1042,6 +1050,7 @@ export function createOpenAICompatibilityRouter(options) {
     taskManager,
     attachmentStore,
     createTask,
+    listModels: availableModels = listModels,
     jsonBody = express.json({ limit: "36mb", strict: true }),
     registerCredentialStream = () => () => {},
     acquireStream = () => () => {},
@@ -1067,7 +1076,7 @@ export function createOpenAICompatibilityRouter(options) {
       const preset = request.auth.taskPreset;
       const models = preset
         ? [{ id: preset.model, label: preset.modelLabel }]
-        : listModels();
+        : availableModels();
       response.json({
         object: "list",
         data: models.map((model) => ({

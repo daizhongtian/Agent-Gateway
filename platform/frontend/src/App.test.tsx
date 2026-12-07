@@ -309,12 +309,17 @@ describe('App user flows', () => {
     apiMocks.hosts.mockResolvedValue([host])
     const offline = { ...host, status: 'offline' as const, desiredOnline: false }
     apiMocks.updateHost.mockResolvedValueOnce(offline).mockResolvedValueOnce(host)
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, online: true, relay: 'previous-release' }))
+      .mockResolvedValueOnce(Response.json({ ok: true, product: 'agent-gateway', status: 'ok', online: true, relay: 'relay' }))
+    vi.stubGlobal('fetch', fetchMock)
     const actor = userEvent.setup()
     const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) }
     Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: clipboard })
     render(<App />)
 
     expect(await screen.findByText('公网入口已经在线。')).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledWith('https://office-host.example.com/health', expect.objectContaining({ credentials: 'omit' }))
     expect(screen.getByText('https://office-host.example.com/v1')).toBeTruthy()
     await actor.click(screen.getByRole('button', { name: '复制 Online Host 地址' }))
     await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('https://office-host.example.com/v1'))
@@ -348,6 +353,9 @@ describe('App user flows', () => {
     apiMocks.hosts.mockResolvedValue([disabled])
     apiMocks.enableHost.mockResolvedValue(enabled)
     apiMocks.updateHost.mockResolvedValue(host)
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({ ok: true, product: 'agent-gateway', status: 'ok' }),
+    ))
     const actor = userEvent.setup()
     render(<App />)
 
@@ -358,6 +366,19 @@ describe('App user flows', () => {
       displayName: 'Office Host',
       desiredOnline: true,
     })
+    expect(await screen.findByText('Online Host 已开启并通过真实连通检查。')).toBeTruthy()
+  })
+
+  it('keeps a Host offline when its public health endpoint returns an unrelated success object', async () => {
+    apiMocks.session.mockResolvedValue({ user, accessExpiresAt: null })
+    apiMocks.hosts.mockResolvedValue([host])
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<App />)
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await waitFor(() => expect((screen.getByRole('button', { name: '连接异常' }) as HTMLButtonElement).disabled).toBe(false))
+    expect(screen.queryByText('公网入口已经在线。')).toBeNull()
   })
 
   it('verifies and focuses a real local desktop service without using custom protocol state as proof', async () => {

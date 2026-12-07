@@ -1,11 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, safeStorage, shell, Tray } from "electron";
 import electronUpdater from "electron-updater";
 import { randomBytes } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getCACertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
-import { detectCodexReadiness } from "./codex-readiness.js";
+import { readCodexProfile } from "./codex-models.js";
+import { detectCodexReadiness, findBundledCodexRuntime } from "./codex-readiness.js";
+import { createClaudeConnection } from "./claude-connection.js";
 import { connectCodingAgent } from "./coding-agent-connectors.js";
 import {
   checkLoopbackPort,
@@ -16,11 +19,16 @@ import {
 } from "./desktop-port.js";
 import { createDiagnosticsReport } from "./diagnostics.js";
 import { DesktopUpdater, detectUpdateMode } from "./desktop-updater.js";
+import { LanShare } from "./lan-share.js";
+import { requireLocalGateway } from "./model-share-proxy.js";
+import { TailscaleShare } from "./tailscale-share.js";
 import { checkOnlineHost, checkOnlineHostWithRepair } from "./online-host-checker.js";
 import { downloadPortableUpdate } from "./portable-update.js";
 import { checkForUpdates } from "./update-checker.js";
-import { PlatformClient } from "./platform-client.js";
+import { PlatformClient, PlatformRequestError } from "./platform-client.js";
+import { normalizePlatformConnection, platformHostProbeProvider, PLATFORM_PROVIDER } from "./platform-connection.js";
 import { runPlatformBrowserAuthorization } from "./platform-browser-auth.js";
+import { RelayAgent } from "./relay-agent.js";
 import { protectProcessLoggingStreams } from "./process-stream-errors.js";
 import { waitForShutdown } from "./shutdown.js";
 import {
@@ -57,13 +65,6 @@ const TAILSCALE_PROVIDER = Object.freeze({
   label: "Tailscale Funnel",
   forcePublicDns: true,
 });
-const PLATFORM_PROVIDER = Object.freeze({
-  id: "coding-agent-platform",
-  label: "Agent Gateway Platform",
-  forcePublicDns: true,
-  allowLoopbackHttp: true,
-  requirePublicOrigin: true,
-});
 const { autoUpdater } = electronUpdater;
 
 protectProcessLoggingStreams();
@@ -83,10 +84,18 @@ let trustedRendererOrigin = null;
 let pendingSecondInstance = false;
 let shutdownStarted = false;
 let readinessInFlight = null;
+let modelSyncInFlight = null;
 let latestReadiness = null;
 let codingAgentConnection = null;
+let codingAgentLoginAbort = null;
+let claudeConnection = null;
+let claudeStartupSync = null;
 let platformClient = null;
+let platformWork = Promise.resolve();
+let sharingWork = Promise.resolve();
 let platformBrowserLoginAction = null;
+const lanShare = new LanShare();
+const tailscaleShare = new TailscaleShare();
 let tailscaleFunnelAction = null;
 const tailscaleFunnel = new TailscaleFunnelController();
 const tailscalePublicHostnames = new Set();
@@ -136,70 +145,137 @@ function platformCorsOrigins(baseUrl) {
   return [...origins];
 }
 
-function platformProviderFromStatus(status) {
-  const baseUrl = status?.online && status?.host?.openAiBaseUrl;
-  if (!baseUrl) return null;
-  const healthUrl = new URL(baseUrl);
-  healthUrl.pathname = `${healthUrl.pathname.replace(/\/+$/, "").replace(/\/v1$/, "")}/health`;
+function platformFetch(url, options) {
+  return net.fetch(url, { ...options, credentials: "omit", bypassCustomProtocolHandlers: true });
+}
+
+function createPlatformClient(connection) {
+  // The Relay uses Node's WebSocket client. Include company roots trusted by Windows,
+  // just as the browser and the Electron HTTP client do.
+  const ca = [...new Set([...getCACertificates("default"), ...getCACertificates("system")])];
+  return new PlatformClient({
+    userDataPath: app.getPath("userData"),
+    secretProtector: {
+      encrypt: (secret) => safeStorage.encryptString(secret).toString("base64"),
+      decrypt: (payload) => safeStorage.decryptString(Buffer.from(payload, "base64")),
+    },
+    fetchImpl: platformFetch,
+    ...connection,
+    appVersion: app.getVersion(),
+    localPortProvider: activeDesktopPort,
+    relayAgent: new RelayAgent({
+      ca,
+      resolveGatewayKey: (token) => serverHandle?.apiKeyStore.resolve(token),
+    }),
+  });
+}
+
+function runPlatformWork(action) {
+  const work = platformWork.then(() => {
+    if (isQuitting) throw new Error("Agent Gateway is closing.");
+    return action(platformClient);
+  });
+  platformWork = work.catch(() => {});
+  return work;
+}
+
+function runSharingWork(action) {
+  const work = sharingWork.then(() => {
+    if (isQuitting) throw new Error("Agent Gateway is closing.");
+    return action();
+  });
+  sharingWork = work.catch(() => {});
+  return work;
+}
+
+async function stopDesktopSharing() {
+  const [, tailscale] = await Promise.all([lanShare.stop(), tailscaleShare.stop()]);
+  return tailscale;
+}
+
+async function stopGatewayFunnel() {
+  const port = activeDesktopPort();
+  if (!port) return;
+  const status = await tailscaleFunnel.status(port);
+  if (!status.active) {
+    if (status.connected && status.error) {
+      throw Object.assign(new Error("Could not verify the current Tailscale Funnel configuration."), { code: "SHARING_STOP_FAILED" });
+    }
+    return;
+  }
+  if (!status.publicUrl || new URL(status.publicUrl).port || status.hasOtherHandlers) {
+    throw Object.assign(new Error("A custom Tailscale Funnel must be stopped before switching sharing modes."), { code: "SHARING_STOP_FAILED" });
+  }
+  const stopped = await tailscaleFunnel.disable(port);
+  if (stopped.active || (stopped.connected && stopped.error)) {
+    throw Object.assign(new Error("Could not stop the Gateway's Tailscale Funnel."), { code: "SHARING_STOP_FAILED" });
+  }
+}
+
+function platformFailure(status, error) {
   return Object.freeze({
-    ...PLATFORM_PROVIDER,
-    baseUrl,
-    healthUrl: healthUrl.href,
-    modelsUrl: `${baseUrl.replace(/\/+$/, "")}/models`,
+    ok: false,
+    online: false,
+    apiReady: false,
+    checkedAt: new Date().toISOString(),
+    providerId: PLATFORM_PROVIDER.id,
+    providerLabel: PLATFORM_PROVIDER.label,
+    baseUrl: status?.host?.openAiBaseUrl ?? null,
+    latencyMs: 0,
+    requestId: null,
+    checks: Object.freeze([]),
+    error,
   });
 }
 
 async function checkPlatformOnlineHost(status) {
-  const provider = platformProviderFromStatus(status);
-  if (!provider) {
-    return Object.freeze({
-      ok: false,
-      online: false,
-      apiReady: false,
-      checkedAt: new Date().toISOString(),
-      providerId: PLATFORM_PROVIDER.id,
-      providerLabel: PLATFORM_PROVIDER.label,
-      baseUrl: status?.host?.openAiBaseUrl ?? null,
-      latencyMs: 0,
-      requestId: null,
-      checks: Object.freeze([]),
-      error: Object.freeze({ code: "ONLINE_HOST_INACTIVE", message: "Online Host is not enabled." }),
-    });
+  if (!status.relayConnected) return platformFailure(status, {
+    code: "RELAY_UNREACHABLE",
+    message: "The desktop Relay connection is not ready.",
+  });
+  try {
+    const provider = platformHostProbeProvider(status);
+    if (provider) return await checkOnlineHost(provider, { fetchImpl: platformFetch });
+  } catch {
+    // The advertised endpoint comes from the selected platform.
   }
-  if (!activeDesktopPort()) {
-    return Object.freeze({
-      ok: false,
-      online: false,
-      apiReady: false,
-      checkedAt: new Date().toISOString(),
-      providerId: PLATFORM_PROVIDER.id,
-      providerLabel: PLATFORM_PROVIDER.label,
-      baseUrl: provider.baseUrl,
-      latencyMs: 0,
-      requestId: null,
-      checks: Object.freeze([]),
-      error: Object.freeze({ code: "DESKTOP_SERVER_OFFLINE", message: "The local API is not running." }),
-    });
-  }
-  return checkOnlineHost(provider);
+  return platformFailure(status, {
+    code: "PLATFORM_API_ADDRESS_INVALID",
+    message: "The platform did not return a valid HTTPS API address ending in /v1.",
+  });
 }
 
-async function verifiedPlatformAccountStatus({ disableOnFailure = true } = {}) {
-  const status = platformClient
-    ? await platformClient.getStatus()
-    : { signedIn: false, online: false, user: null, host: null };
-  if (!status.online) return Object.freeze({ ...status, verification: null });
-  const verification = await checkPlatformOnlineHost(status);
-  if (verification.ok) return Object.freeze({ ...status, verification });
-
-  let rolledBack = status;
-  if (disableOnFailure && platformClient) {
-    try {
-      rolledBack = await platformClient.setOnline(false);
-    } catch {
-      // The UI must still fail closed even if the platform cannot persist the rollback.
-    }
+async function stopPlatformSharing(client) {
+  const status = client.suspendSharing();
+  if (!status.host?.desiredOnline) return status;
+  try {
+    return await client.setOnline(false);
+  } catch {
+    return client.status();
   }
+}
+
+function stopRelayInBackground() {
+  const current = platformClient;
+  const account = current.suspendSharing();
+  if (account.host?.desiredOnline) {
+    // The local tunnel is already closed. Server bookkeeping can wait for network access.
+    void runPlatformWork((client) => {
+      if (client === current && !client.status().sharingRequested) return stopPlatformSharing(client);
+    }).catch(() => {});
+  }
+  return { ...account, verification: null };
+}
+
+async function verifiedPlatformAccountStatus(client, { status, disableOnFailure = false } = {}) {
+  const account = status ?? await client.getStatus();
+  if (!account.online || account.error) return Object.freeze({ ...account, online: false, verification: null });
+  const verification = await checkPlatformOnlineHost(account);
+  if (!client.status().sharingRequested) return { ...client.status(), online: false, verification: null };
+  if (verification.ok) return Object.freeze({ ...account, verification });
+
+  const rolledBack = disableOnFailure || verification.error?.code === "ONLINE_HOST_AUTH_BYPASSED"
+    ? await stopPlatformSharing(client) : account;
   return Object.freeze({
     ...rolledBack,
     online: false,
@@ -208,35 +284,31 @@ async function verifiedPlatformAccountStatus({ disableOnFailure = true } = {}) {
   });
 }
 
-async function resolveOnlineHostProvider(providerId, port) {
-  const resolvers = new Map([
-    [PLATFORM_PROVIDER.id, async () => {
-      const status = platformClient ? await platformClient.getStatus() : null;
-      const provider = platformProviderFromStatus(status);
-      return {
-        status: {
-          providerId: PLATFORM_PROVIDER.id,
-          providerLabel: PLATFORM_PROVIDER.label,
-          active: Boolean(status?.online && status?.host?.openAiBaseUrl),
-          baseUrl: status?.host?.openAiBaseUrl ?? null,
-          message: status?.error?.message || (status?.signedIn ? "Online Host is not enabled." : "Sign in to enable Online Host."),
-        },
-        provider,
-      };
-    }],
-    [TAILSCALE_PROVIDER.id, async () => {
-      const status = rememberTailscaleHostname(await tailscaleFunnel.status(port));
-      return {
-        status,
-        provider: status.active && status.baseUrl
-          ? { ...TAILSCALE_PROVIDER, baseUrl: status.baseUrl }
-          : null,
-      };
-    }],
-  ]);
-  const resolver = resolvers.get(String(providerId ?? "").trim().toLowerCase());
-  if (!resolver) return null;
-  return resolver();
+function platformError(error) {
+  return { code: error?.code || "PLATFORM_UNREACHABLE", message: asError(error).message };
+}
+
+async function configurePlatformConnection(current, input) {
+  let candidate = current;
+  try {
+    const connection = normalizePlatformConnection(input);
+    if (connection.baseUrl !== current.baseUrl) candidate = createPlatformClient(connection);
+    await candidate.checkServer();
+    desktopPreferences = saveDesktopPreferences(app.getPath("userData"), { ...desktopPreferences, platformConnection: connection });
+    const scopeChanged = candidate.scope !== connection.scope;
+    candidate.scope = connection.scope;
+    if (candidate !== current) {
+      await stopPlatformSharing(current);
+      current.close();
+      platformClient = candidate;
+      const origins = serverHandle?.config?.corsOrigins;
+      if (origins) origins.splice(0, origins.length, ...platformCorsOrigins(candidate.baseUrl));
+    }
+    return { ok: true, account: await verifiedPlatformAccountStatus(candidate, { disableOnFailure: scopeChanged }) };
+  } catch (error) {
+    if (candidate !== current && candidate !== platformClient) candidate.close();
+    return { ok: false, error: platformError(error) };
+  }
 }
 
 function desktopPreferencesForRenderer(extra = {}) {
@@ -390,6 +462,28 @@ function checkCodexReadiness() {
   return readinessInFlight;
 }
 
+function checkCodexReadinessWithModels() {
+  if (modelSyncInFlight) return modelSyncInFlight;
+  const catalog = serverHandle?.modelCatalog;
+  modelSyncInFlight = (async () => {
+    const readiness = await checkCodexReadiness();
+    if (readiness.auth.status === "logged-out") catalog?.replace();
+    if (!readiness.ready || !catalog) return readiness;
+
+    try {
+      const runtime = findBundledCodexRuntime({ appPath: app.getAppPath() });
+      if (!runtime) throw new Error("The bundled Codex runtime is unavailable.");
+      const { email, models } = await readCodexProfile(runtime);
+      catalog.replace(models);
+      return { ...readiness, auth: { ...readiness.auth, email }, modelSync: "ready" };
+    } catch (error) {
+      console.warn("[codex-models]", error.message);
+      return { ...readiness, modelSync: "failed" };
+    }
+  })().finally(() => { modelSyncInFlight = null; });
+  return modelSyncInFlight;
+}
+
 function registerApplicationProtocol() {
   if (process.platform !== "win32") return;
   if (app.isPackaged) {
@@ -402,16 +496,35 @@ function registerApplicationProtocol() {
 
 function connectCodingAgentProvider(providerId) {
   if (codingAgentConnection) return codingAgentConnection;
+  codingAgentLoginAbort = new AbortController();
   codingAgentConnection = connectCodingAgent(providerId, {
     resourcesPath: process.resourcesPath,
     appPath: app.getAppPath(),
     platform: process.platform,
     arch: process.arch,
     environment: process.env,
+    openBrowser: (url) => shell.openExternal(url, { activate: true }),
+    signal: codingAgentLoginAbort.signal,
   }).finally(() => {
     codingAgentConnection = null;
+    codingAgentLoginAbort = null;
   });
   return codingAgentConnection;
+}
+
+async function syncClaudeModels(apiKey) {
+  const handle = serverHandle;
+  if (!handle || !claudeConnection) return { ok: false, configured: false, modelCount: 0 };
+  try {
+    const models = await claudeConnection.sync(apiKey);
+    handle.providerModels.get("claude").replace(models);
+    return { ok: true, ...claudeConnection.status() };
+  } catch (error) {
+    const message = error?.message?.startsWith("Claude") || error?.message?.startsWith("请")
+      ? error.message
+      : "无法同步 Claude 模型，请检查网络和 API Key。";
+    return { ok: false, ...claudeConnection.status(), message };
+  }
 }
 
 function dialogOwner() {
@@ -478,7 +591,7 @@ async function prepareForUpdateInstall() {
     serverHandle = handle;
     shutdownStarted = false;
     isQuitting = false;
-    void platformClient?.resumeOnlineHost().catch(() => {});
+    void runPlatformWork((client) => client.resumeOnlineHost()).catch(() => {});
     throw error;
   }
 }
@@ -570,22 +683,100 @@ function registerIpcHandlers() {
 
   ipcMain.handle("desktop:check-codex-readiness", (event) => {
     assertTrustedRenderer(event);
-    return checkCodexReadiness();
+    return checkCodexReadinessWithModels();
+  });
+
+  ipcMain.handle("desktop:get-claude-status", async (event) => {
+    assertTrustedRenderer(event);
+    return await claudeStartupSync ?? claudeConnection?.status() ?? { configured: false, modelCount: 0 };
+  });
+
+  ipcMain.handle("desktop:sync-claude-models", (event, apiKey) => {
+    assertTrustedRenderer(event);
+    return syncClaudeModels(apiKey);
   });
 
   ipcMain.handle("desktop:get-platform-account", async (event) => {
     assertTrustedRenderer(event);
-    return verifiedPlatformAccountStatus();
+    return runPlatformWork((client) => verifiedPlatformAccountStatus(client));
+  });
+
+  ipcMain.handle("desktop:configure-platform-connection", (event, settings) => {
+    assertTrustedRenderer(event);
+    return runPlatformWork((client) => configurePlatformConnection(client, settings));
+  });
+
+  ipcMain.handle("desktop:get-lan-sharing", (event) => {
+    assertTrustedRenderer(event);
+    return lanShare.status();
+  });
+
+  ipcMain.handle("desktop:start-lan-sharing", async (event, address) => {
+    assertTrustedRenderer(event);
+    if (typeof address !== "string" || address.length > 15) throw new Error("Invalid LAN address.");
+    return runSharingWork(async () => {
+      let account;
+      let tailscale;
+      try {
+        requireLocalGateway(serverHandle);
+        await stopGatewayFunnel();
+        account = stopRelayInBackground();
+        tailscale = await tailscaleShare.stop();
+        const lan = await lanShare.start({ address, gateway: serverHandle });
+        return { lan, tailscale, account };
+      } catch (error) {
+        return { lan: lanShare.status(), tailscale, account, error: { code: error.code || "LAN_START_FAILED" } };
+      }
+    });
+  });
+
+  ipcMain.handle("desktop:get-tailscale-sharing", (event) => {
+    assertTrustedRenderer(event);
+    return tailscaleShare.status();
+  });
+
+  ipcMain.handle("desktop:start-tailscale-sharing", (event) => {
+    assertTrustedRenderer(event);
+    return runSharingWork(async () => {
+      let account;
+      try {
+        requireLocalGateway(serverHandle);
+        const status = await tailscaleShare.status();
+        if (!status.connected) return { tailscale: status, error: status.error };
+        if (status.active) return { lan: lanShare.status(), tailscale: status };
+        await stopGatewayFunnel();
+        account = stopRelayInBackground();
+        await lanShare.stop();
+        const tailscale = await tailscaleShare.start(serverHandle);
+        return { lan: lanShare.status(), tailscale, account };
+      } catch (error) {
+        return { lan: lanShare.status(), account, error: { code: error.code || "TAILSCALE_SERVE_NOT_READY" } };
+      }
+    });
+  });
+
+  ipcMain.handle("desktop:stop-api-sharing", async (event) => {
+    assertTrustedRenderer(event);
+    return runSharingWork(async () => {
+      const account = stopRelayInBackground();
+      const tailscale = await stopDesktopSharing();
+      try {
+        await stopGatewayFunnel();
+        return { lan: lanShare.status(), tailscale, account };
+      } catch {
+        return { lan: lanShare.status(), tailscale, account, error: { code: "SHARING_STOP_FAILED" } };
+      }
+    });
   });
 
   ipcMain.handle("desktop:platform-browser-login", (event) => {
     assertTrustedRenderer(event);
     if (!platformBrowserLoginAction) {
-      platformBrowserLoginAction = runPlatformBrowserAuthorization({
-        platformBaseUrl: platformClient.baseUrl,
+      platformBrowserLoginAction = runPlatformWork((client) => runPlatformBrowserAuthorization({
+        platformBaseUrl: client.baseUrl,
         openExternal: (url) => shell.openExternal(url, { activate: true }),
-        exchangeAuthorization: (code, verifier) => platformClient.exchangeDesktopAuthorization(code, verifier),
-      }).then((status) => {
+        exchangeAuthorization: (code, verifier) => client.exchangeDesktopAuthorization(code, verifier),
+      })).then((status) => {
         focusMainWindow();
         return status;
       }).finally(() => {
@@ -597,24 +788,52 @@ function registerIpcHandlers() {
 
   ipcMain.handle("desktop:platform-logout", (event) => {
     assertTrustedRenderer(event);
-    return platformClient.logout();
+    return runPlatformWork((client) => client.logout());
   });
 
   ipcMain.handle("desktop:set-platform-host-enabled", async (event, enabled) => {
     assertTrustedRenderer(event);
     if (typeof enabled !== "boolean") throw new Error("Online Host state must be a boolean.");
-    if (!enabled) return platformClient.setOnline(false);
-
-    await platformClient.setOnline(true);
-    const verified = await verifiedPlatformAccountStatus();
-    return verified;
+    return runSharingWork(() => runPlatformWork(async (client) => {
+      try {
+        if (enabled && serverHandle?.apiKeyStore.gatewayStatus().enabled !== true) {
+          throw new PlatformRequestError(503, "LOCAL_GATEWAY_DISABLED", "Enable the local Gateway before sharing.");
+        }
+        if (enabled) {
+          await stopGatewayFunnel();
+          await stopDesktopSharing();
+        }
+        const status = await client.setOnline(enabled);
+        if (!enabled) return status;
+        if (!status.online) throw new PlatformRequestError(503, "RELAY_NOT_READY", "The Relay did not report this desktop online.");
+        return await verifiedPlatformAccountStatus(client, { status, disableOnFailure: true });
+      } catch (error) {
+        const status = enabled ? await stopPlatformSharing(client) : client.status();
+        return { ...status, online: false, verification: null, error: platformError(error) };
+      }
+    }));
   });
 
   ipcMain.handle("desktop:connect-coding-agent", async (event, providerId) => {
     assertTrustedRenderer(event);
-    const result = await connectCodingAgentProvider(providerId);
-    const readiness = await checkCodexReadiness();
+    let result;
+    try {
+      result = await connectCodingAgentProvider(providerId);
+    } catch (error) {
+      return { ok: false, code: error.code ?? "LOGIN_FAILED" };
+    }
+    await modelSyncInFlight;
+    await readinessInFlight;
+    serverHandle?.modelCatalog.replace();
+    const readiness = await checkCodexReadinessWithModels();
+    if (!readiness.ready) return { ok: false, code: "LOGIN_FAILED", readiness };
+    focusMainWindow();
     return Object.freeze({ ...result, readiness });
+  });
+
+  ipcMain.handle("desktop:cancel-coding-agent-login", (event) => {
+    assertTrustedRenderer(event);
+    codingAgentLoginAbort?.abort();
   });
 
   ipcMain.handle("desktop:export-user-data", async (event, preferences) => {
@@ -769,8 +988,16 @@ function registerIpcHandlers() {
         error: { code: "DESKTOP_SERVER_OFFLINE", message: "本地 API 尚未启动，无法检查公网 Host。" },
       };
     }
-    const resolved = await resolveOnlineHostProvider(providerId, port);
-    if (!resolved) {
+    if (providerId === PLATFORM_PROVIDER.id) {
+      return runPlatformWork(async (client) => {
+        const account = await verifiedPlatformAccountStatus(client);
+        return account.verification ?? platformFailure(account, account.error ?? {
+          code: "ONLINE_HOST_INACTIVE",
+          message: account.signedIn ? "Online Host is not enabled." : "Sign in to enable Online Host.",
+        });
+      });
+    }
+    if (providerId !== TAILSCALE_PROVIDER.id) {
       return {
         ok: false,
         online: false,
@@ -785,38 +1012,33 @@ function registerIpcHandlers() {
         error: { code: "ONLINE_HOST_PROVIDER_UNKNOWN", message: "无法识别指定的公网 Host 渠道。" },
       };
     }
-    if (!resolved.provider) {
+    const status = rememberTailscaleHostname(await tailscaleFunnel.status(port));
+    if (!status.active || !status.baseUrl) {
       return {
         ok: false,
         online: false,
         apiReady: false,
         checkedAt: new Date().toISOString(),
-        providerId: resolved.status.providerId,
-        providerLabel: resolved.status.providerLabel,
-        baseUrl: resolved.status.baseUrl,
+        providerId: status.providerId,
+        providerLabel: status.providerLabel,
+        baseUrl: status.baseUrl,
         latencyMs: 0,
         requestId: null,
         checks: [],
-        error: { code: "ONLINE_HOST_INACTIVE", message: resolved.status.message || "公网 Host 尚未开启。" },
+        error: { code: "ONLINE_HOST_INACTIVE", message: status.message || "公网 Host 尚未开启。" },
       };
     }
-    if (resolved.provider.id !== TAILSCALE_PROVIDER.id) {
-      const result = await checkOnlineHost(resolved.provider);
-      if (!result.ok && resolved.provider.id === PLATFORM_PROVIDER.id && platformClient) {
-        try {
-          await platformClient.setOnline(false);
-        } catch {
-          // A failed check is reported as offline even when persistence is temporarily unavailable.
-        }
-      }
-      return result;
-    }
-    return checkOnlineHostWithRepair(resolved.provider, {
+    return checkOnlineHostWithRepair({ ...TAILSCALE_PROVIDER, baseUrl: status.baseUrl }, {
       repair: async () => {
         if (tailscaleFunnelAction) {
           throw new Error("另一个公网 Host 操作正在进行，请稍后重试。");
         }
-        const action = tailscaleFunnel.repair(port);
+        const action = runSharingWork(() => {
+          if (lanShare.status().active || tailscaleShare.active || platformClient.status().sharingRequested) {
+            throw new Error("A different sharing mode is active.");
+          }
+          return tailscaleFunnel.repair(port);
+        });
         tailscaleFunnelAction = action;
         try {
           return rememberTailscaleHostname(await action);
@@ -839,9 +1061,14 @@ function registerIpcHandlers() {
     if (!port) {
       return { ok: false, error: { code: "DESKTOP_SERVER_OFFLINE", message: "本地 API 尚未启动。", actionUrl: null } };
     }
-    const action = enabled
-      ? tailscaleFunnel.enable(port)
-      : tailscaleFunnel.disable(port);
+    const action = runSharingWork(async () => {
+      if (!enabled) return tailscaleFunnel.disable(port);
+      requireLocalGateway(serverHandle);
+      stopRelayInBackground();
+      await stopDesktopSharing();
+      requireLocalGateway(serverHandle);
+      return tailscaleFunnel.enable(port);
+    });
     tailscaleFunnelAction = action;
     try {
       return { ok: true, status: rememberTailscaleHostname(await action) };
@@ -898,6 +1125,8 @@ async function startEmbeddedServer() {
     apiKeyStorePath: path.join(app.getPath("userData"), "gateway-api-keys.json"),
     usageStorePath: path.join(app.getPath("userData"), "usage-stats.json"),
     apiKeySecretProtector,
+    getClaudeApiKey: () => claudeConnection?.getApiKey(),
+    claudeConfigDir: path.join(app.getPath("userData"), "claude-runtime"),
     desktopSessionToken,
     corsOrigins: platformCorsOrigins(platformClient.baseUrl),
     isAllowedHost: (hostname) => tailscalePublicHostnames.has(hostname),
@@ -959,6 +1188,7 @@ async function startEmbeddedServer() {
 
 async function stopEmbeddedServer(handle) {
   if (!handle) return;
+  await stopDesktopSharing();
 
   if (typeof handle.close === "function") {
     await handle.close();
@@ -1097,7 +1327,7 @@ async function createMainWindow(applicationUrl, desktopSessionToken) {
 }
 
 async function bootstrap() {
-  registerApplicationProtocol();
+  if (!SMOKE_TEST) registerApplicationProtocol();
   desktopPreferences = loadDesktopPreferences(app.getPath("userData"));
   if (desktopPreferences.minimizeToTray && !ensureTray()) {
     desktopPreferences = saveDesktopPreferences(app.getPath("userData"), { ...desktopPreferences, minimizeToTray: false });
@@ -1111,25 +1341,17 @@ async function bootstrap() {
     userDataPath: app.getPath("userData"),
     appVersion: app.getVersion(),
   });
-  const platformSecretProtector = Object.freeze({
-    encrypt(secret) {
-      return safeStorage.encryptString(secret).toString("base64");
-    },
-    decrypt(payload) {
-      return safeStorage.decryptString(Buffer.from(payload, "base64"));
-    },
-  });
-  platformClient = new PlatformClient({
-    userDataPath: app.getPath("userData"),
-    secretProtector: platformSecretProtector,
-    appVersion: app.getVersion(),
-    localPortProvider: activeDesktopPort,
+  platformClient = createPlatformClient(desktopPreferences.platformConnection);
+  claudeConnection = createClaudeConnection({
+    filePath: path.join(app.getPath("userData"), "claude-connection.json"),
+    secretProtector: platformClient.secretProtector,
   });
   desktopUpdater = createDesktopUpdater();
   registerIpcHandlers();
   serverHandle = await startEmbeddedServer();
+  if (!SMOKE_TEST) claudeStartupSync = syncClaudeModels().finally(() => { claudeStartupSync = null; });
   console.info(`[electron] 本地服务已启动：${serverHandle.url}`);
-  void platformClient.resumeOnlineHost()
+  void runPlatformWork((client) => client.resumeOnlineHost())
     .then((status) => {
       if (status?.host?.desiredOnline && status?.error) {
         console.warn("[electron] Online Host Relay 暂未恢复", status.error.code);
@@ -1225,6 +1447,7 @@ if (!hasSingleInstanceLock) {
 
   app.on("before-quit", (event) => {
     isQuitting = true;
+    codingAgentLoginAbort?.abort();
     if (shutdownStarted || !serverHandle) return;
 
     event.preventDefault();

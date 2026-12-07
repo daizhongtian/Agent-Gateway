@@ -9,7 +9,7 @@ import { ApiKeyStore } from "./api-key-store.js";
 import { canAccessOwner, createAuth, hasScope } from "./auth.js";
 import { isLoopbackHost, loadServerConfig } from "./config.js";
 import { asyncRoute, HttpError } from "./errors.js";
-import { listModels, resolveModel } from "./models.js";
+import { createProviderModels, normalizeProvider } from "./providers.js";
 import { AttachmentUploadStore } from "./attachment-upload-store.js";
 import { ProjectRegistry } from "./projects.js";
 import { TaskManager } from "./task-manager.js";
@@ -119,12 +119,16 @@ function principalContext(principal) {
   };
 }
 
-function taskInputForPrincipal(input, principal) {
+function taskInputForPrincipal(input, principal, resolveModel) {
   const preset = principal?.taskPreset;
   if (!preset || !input || typeof input !== "object" || Array.isArray(input)) return input;
   const conflicts = [];
   try {
-    if (input.model !== undefined && resolveModel(input.model).id !== preset.model) conflicts.push("model");
+    const provider = normalizeProvider(preset.provider);
+    if (input.provider !== undefined && normalizeProvider(input.provider) !== provider) conflicts.push("provider");
+    if (input.model !== undefined && input.model !== preset.model && resolveModel(input.model, provider)?.id !== preset.model) {
+      conflicts.push("model");
+    }
     if (input.effort !== undefined && normalizeEffort(input.effort) !== preset.effort) conflicts.push("effort");
     if (input.speed !== undefined && normalizeSpeed(input.speed) !== preset.speed) conflicts.push("speed");
     if (input.permission !== undefined && normalizePermission(input.permission) !== preset.permission) {
@@ -154,6 +158,7 @@ function taskInputForPrincipal(input, principal) {
   }
   return {
     ...input,
+    provider: normalizeProvider(preset.provider),
     model: preset.model,
     effort: preset.effort,
     speed: preset.speed,
@@ -235,15 +240,25 @@ function uploadedFileName(request) {
 export function createServerApp(options = {}) {
   const config = options.config ?? loadServerConfig(options);
   const logger = options.logger ?? console;
+  const providerModels = options.providerModels ?? createProviderModels();
+  const modelCatalog = providerModels.get();
   const projectRegistry = options.projectRegistry ?? new ProjectRegistry({
     allowedRoots: config.allowedProjectRoots,
     initialProjects: config.initialProjects,
   });
-  const runner = options.runner ?? createCodexRunner({ timeoutMs: config.taskTimeoutMs });
+  const getClaudeApiKey = options.getClaudeApiKey ?? (() => process.env.ANTHROPIC_API_KEY);
+  const runner = options.runner ?? createCodexRunner({
+    timeoutMs: config.taskTimeoutMs,
+    providerEnvironment: (provider) => provider === "claude" ? {
+      ANTHROPIC_API_KEY: getClaudeApiKey(),
+      CLAUDE_CONFIG_DIR: options.claudeConfigDir,
+    } : {},
+  });
   const usageStore = options.usageStore ?? new UsageStore({ filePath: config.usageStorePath });
   const apiKeyStore = options.apiKeyStore ?? new ApiKeyStore({
     filePath: config.apiKeyStorePath,
     secretProtector: options.apiKeySecretProtector,
+    resolveModel: providerModels.resolve,
   });
   apiKeyStore.purgeRevoked();
   apiKeyStore.purgeExpired();
@@ -259,6 +274,8 @@ export function createServerApp(options = {}) {
   const taskManager = options.taskManager ?? new TaskManager({
     runner,
     projects: projectRegistry,
+    resolveModel: providerModels.resolve,
+    inferProvider: providerModels.infer,
     maxConcurrent: config.maxConcurrentTasks,
     maxQueued: config.maxQueuedTasks,
     timeoutMs: config.taskTimeoutMs,
@@ -442,9 +459,10 @@ export function createServerApp(options = {}) {
   api.use(auth.authenticate);
 
   api.get("/models", auth.requireScope("models:read"), (_request, response) => {
+    const models = providerModels.list();
     response.json({
-      models: listModels(),
-      efforts: ["low", "medium", "high", "xhigh", "max"],
+      models,
+      efforts: [...new Set(["low", "medium", "high", "xhigh", "max", ...models.flatMap((model) => model.efforts)])],
       speeds: ["standard", "fast"],
       permissions: ["read-only", "workspace-write", "danger-full-access"],
       approvalPolicies: ["untrusted", "never"],
@@ -621,7 +639,7 @@ export function createServerApp(options = {}) {
         }
       }
     }
-    const taskInput = taskInputForPrincipal(input, request.auth);
+    const taskInput = taskInputForPrincipal(input, request.auth, providerModels.resolve);
     const permission = normalizePermission(taskInput?.permission ?? taskInput?.sandboxMode ?? "workspace-write");
     if (permission === "danger-full-access") {
       if (!hasScope(request.auth, "tasks:dangerous")) {
@@ -645,6 +663,7 @@ export function createServerApp(options = {}) {
     try {
       return taskManager.create(taskInput, {
         ownerId: request.auth.sub,
+        taskPreset: request.auth.taskPreset,
         projectOwnerId: request.auth.projectOwnerId ?? request.auth.sub,
         credentialId: request.auth.credentialId,
         credentialReservationId: reservationId,
@@ -829,6 +848,7 @@ export function createServerApp(options = {}) {
     auth,
     apiKeyStore,
     taskManager,
+    listModels: providerModels.list,
     attachmentStore,
     jsonBody: openAiJsonBody,
     createTask: (request, input) => createTaskForRequest(request, input),
@@ -999,6 +1019,8 @@ export function createServerApp(options = {}) {
     auth,
     runner,
     taskManager,
+    modelCatalog,
+    providerModels,
     projectRegistry,
     apiKeyStore,
     usageStore,

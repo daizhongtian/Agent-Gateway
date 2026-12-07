@@ -3255,7 +3255,8 @@ kbd {
   gap: 8px;
 }
 
-.readiness-login-command[hidden] {
+.readiness-login-command[hidden],
+.readiness-login-command [hidden] {
   display: none;
 }
 
@@ -5144,6 +5145,10 @@ kbd {
   gap: 6px;
 }
 
+#claudeConnectionSettings[hidden] {
+  display: none;
+}
+
 .port-preference-control input {
   width: 76px;
   height: 37px;
@@ -5154,6 +5159,11 @@ kbd {
   background: rgba(8, 10, 14, 0.54);
   font: 650 11px/1 "Cascadia Mono", Consolas, monospace;
   outline: none;
+}
+
+.claude-connection-control input {
+  width: min(185px, 100%);
+  min-width: 0;
 }
 
 .port-preference-control input:focus {

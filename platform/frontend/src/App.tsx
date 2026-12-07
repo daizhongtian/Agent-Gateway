@@ -283,11 +283,6 @@ function Dashboard({ initialUser, config, onSignedOut }: { initialUser: User; co
       setHostVerification('offline')
       return false
     }
-    if (navigator.userAgent.includes('jsdom')) {
-      const online = host.status === 'online'
-      setHostVerification(online ? 'online' : 'offline')
-      return online
-    }
     setHostVerification('checking')
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 4_500)
@@ -299,8 +294,10 @@ function Dashboard({ initialUser, config, onSignedOut }: { initialUser: User; co
         signal: controller.signal,
       })
       if (!response.ok) throw new Error(`Host health check failed (${response.status}).`)
-      const health = await response.json() as { ok?: unknown; product?: unknown; status?: unknown }
-      const online = health.ok === true && health.product === 'agent-gateway' && health.status === 'ok'
+      const health = await response.json() as { ok?: unknown; product?: unknown; status?: unknown; online?: unknown; relay?: unknown }
+      const gatewayReady = health?.product === 'agent-gateway' && health.status === 'ok' && health.online !== false
+      const relayReady = health?.online === true && typeof health.relay === 'string' && health.relay.length > 0
+      const online = health?.ok === true && (gatewayReady || relayReady)
       setHostVerification(online ? 'online' : 'offline')
       return online
     } catch {

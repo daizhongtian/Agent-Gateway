@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_DESKTOP_PORT, parseDesktopPort } from "./desktop-port.js";
+import { normalizePlatformConnection } from "./platform-connection.js";
 
 export const DESKTOP_PREFERENCES_FILE = "desktop-preferences.json";
 export const DEFAULT_DESKTOP_PREFERENCES = Object.freeze({
@@ -18,10 +19,18 @@ function normalizedPort(value) {
 }
 
 export function normalizeDesktopPreferences(value) {
-  return Object.freeze({
+  const preferences = {
     minimizeToTray: value?.minimizeToTray === true,
     port: normalizedPort(value?.port),
-  });
+  };
+  if (value?.platformConnection) {
+    try {
+      preferences.platformConnection = Object.freeze(normalizePlatformConnection(value.platformConnection));
+    } catch {
+      // Keep other preferences when the saved server address is malformed.
+    }
+  }
+  return Object.freeze(preferences);
 }
 
 export function loadDesktopPreferences(userDataPath) {
@@ -45,7 +54,6 @@ export function saveDesktopPreferences(userDataPath, value) {
       mode: 0o600,
       flag: "wx",
     });
-    rmSync(filePath, { force: true });
     renameSync(temporaryPath, filePath);
   } finally {
     rmSync(temporaryPath, { force: true });

@@ -100,7 +100,7 @@ test("backup snapshots include only runtime-compatible data and safe preferences
       language: "en",
       projectPath: "C:\\work",
       projectless: false,
-      runConfig: { model: "5.6 Sol", effort: "Xhigh", speed: "Standard", injected: "no" },
+      runConfig: { model: "5.6 Sol", modelId: "gpt-5.6-sol", provider: "codex", effort: "Xhigh", speed: "Standard", injected: "no" },
       secret: "must-not-be-exported",
     },
   });
@@ -110,7 +110,7 @@ test("backup snapshots include only runtime-compatible data and safe preferences
     language: "en",
     projectPath: "C:\\work",
     projectless: false,
-    runConfig: { model: "5.6 Sol", effort: "Xhigh", speed: "Standard" },
+    runConfig: { model: "5.6 Sol", modelId: "gpt-5.6-sol", provider: "codex", effort: "Xhigh", speed: "Standard" },
   });
   assert.equal("secret" in snapshot.preferences, false);
 

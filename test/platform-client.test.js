@@ -8,6 +8,8 @@ import {
   PlatformClient,
   PlatformRequestError,
 } from "../src/electron/platform-client.js";
+import { normalizePlatformConnection, platformHostProbeProvider } from "../src/electron/platform-connection.js";
+import { checkOnlineHost } from "../src/electron/online-host-checker.js";
 
 const protector = Object.freeze({
   encrypt: (value) => Buffer.from(value, "utf8").toString("base64"),
@@ -29,6 +31,12 @@ function authResponse() {
     accessExpiresAt: "2026-07-27T22:00:00Z",
     refreshExpiresAt: "2026-08-27T22:00:00Z",
   };
+}
+
+function writeSession(file, session) {
+  writeFileSync(file, JSON.stringify({
+    version: 1, encrypted: protector.encrypt(JSON.stringify(session)),
+  }));
 }
 
 test("packaged desktop defaults to the production platform", () => {
@@ -72,14 +80,99 @@ test("desktop platform registration sends explicit legal consent and restores th
     termsAccepted: true,
     termsVersion: "2026-07-29",
   });
-  const stored = readFileSync(path.join(directory, "platform-session.json"), "utf8");
+  const stored = readFileSync(first.sessionPath, "utf8");
   assert.equal(stored.includes("ccc_rt_secret-refresh"), false);
 
-  const restored = new PlatformClient({ userDataPath: directory, secretProtector: protector, fetchImpl });
+  const unrelated = new PlatformClient({ userDataPath: directory, secretProtector: protector, fetchImpl, baseUrl: DEFAULT_PLATFORM_URL });
+  assert.equal((await unrelated.getStatus()).signedIn, false);
+  writeFileSync(unrelated.sessionPath, stored);
+  const misplaced = new PlatformClient({ userDataPath: directory, secretProtector: protector, fetchImpl, baseUrl: DEFAULT_PLATFORM_URL });
+  assert.equal((await misplaced.getStatus()).signedIn, false);
+  assert.equal(calls.length, 1, "an alternate server must not receive the stored session");
+  const restored = new PlatformClient({ userDataPath: directory, secretProtector: protector, fetchImpl, baseUrl: "http://localhost:8088/" });
   const status = await restored.getStatus();
   assert.equal(status.signedIn, true);
   assert.equal(status.user.email, "owner@example.com");
   assert.equal(calls[1].init.headers.Authorization, "Bearer ccc_at_secret-access");
+});
+
+test("previously saved sessions without an authenticated platform address require a new sign-in", async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "cag-platform-unbound-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = {
+    userDataPath: directory,
+    secretProtector: protector,
+    baseUrl: "https://gateway.office.test",
+    fetchImpl: async () => assert.fail("startup must not make authenticated calls with an unbound session"),
+  };
+  const legacyPath = path.join(directory, "platform-session.json");
+  writeSession(legacyPath, authResponse());
+  const client = new PlatformClient(options);
+  assert.equal((await client.resumeOnlineHost()).signedIn, false);
+  assert.ok(readFileSync(legacyPath, "utf8"));
+  writeSession(client.sessionPath, authResponse());
+  assert.equal((await new PlatformClient(options).resumeOnlineHost()).signedIn, false);
+});
+
+test("signing in as another user drops the previous user's host and pairing", async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "cag-platform-account-switch-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const original = authResponse();
+  const replacement = { ...original, user: { ...original.user, id: "another-user", email: "other@example.com" } };
+  let stops = 0;
+  const options = {
+    userDataPath: directory,
+    secretProtector: protector,
+    fetchImpl: async () => jsonResponse(replacement),
+    relayAgent: { start: async () => assert.fail("unexpected Relay start"), stop: () => { stops += 1; } },
+  };
+  const seed = new PlatformClient(options);
+  writeSession(seed.sessionPath, {
+    platformUrl: seed.baseUrl,
+    ...original,
+    deviceId: "previous-device",
+    deviceSecret: "fixture-pairing",
+    host: { id: "previous-host", desiredOnline: true, status: "online" },
+  });
+  const client = new PlatformClient(options);
+  assert.equal(client.status().devicePaired, true);
+  await client.login("other@example.com", "a-secure-password");
+  assert.equal(stops, 1);
+  const restored = new PlatformClient(options).status();
+  assert.equal(restored.user.id, replacement.user.id);
+  assert.equal(restored.devicePaired, false);
+  assert.equal(restored.host, null);
+  client.close();
+  assert.equal(stops, 2);
+});
+
+test("an invalid advertised Relay or untrusted certificate does not replace a valid session", async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "cag-platform-connection-errors-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let trusted = true;
+  let relayClosed = false;
+  const client = new PlatformClient({
+    userDataPath: directory,
+    secretProtector: protector,
+    baseUrl: "https://gateway.office.test",
+    relayAgent: { start: async () => assert.fail("unexpected Relay start"), stop() {}, close: () => { relayClosed = true; } },
+    fetchImpl: async (url) => {
+      if (url.endsWith("/auth/login")) return jsonResponse(authResponse());
+      if (!trusted) throw new TypeError("fetch failed", { cause: { code: "SELF_SIGNED_CERT_IN_CHAIN" } });
+      return jsonResponse({
+        relayProtocolVersion: 1, relayEnabled: true, localProxyEnabled: false,
+        allowedPublicRoutes: ["GET /v1/models"], relayUrl: "invalid address",
+      });
+    },
+  });
+  await client.login("owner@example.com", "a-secure-password");
+  assert.equal((await client.checkServer()).relayConfigured, false);
+  await assert.rejects(() => client.setOnline(true), { code: "RELAY_NOT_READY" });
+  trusted = false;
+  assert.equal((await client.getStatus()).error.code, "PLATFORM_CERTIFICATE_INVALID");
+  assert.equal(client.status().signedIn, true);
+  client.close();
+  assert.equal(relayClosed, true);
 });
 
 test("platform credentials can use HTTP only for the localhost development platform", () => {
@@ -308,6 +401,7 @@ test("Online Host reuses devices and hosts, enables disabled hosts, and can disa
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const requests = [];
   const device = { id: "device-existing", name: "Office PC", status: "active" };
+  const peer = { id: "other-device", name: "Another PC", status: "active" };
   const disabledHost = {
     id: "host-existing",
     deviceId: device.id,
@@ -315,17 +409,18 @@ test("Online Host reuses devices and hosts, enables disabled hosts, and can disa
     status: "disabled",
     desiredOnline: false,
   };
+  const otherHost = { id: "other-host", deviceId: peer.id, status: "online", desiredOnline: true };
   let desiredOnline = false;
-  const client = new PlatformClient({
+  const options = {
     userDataPath: directory,
     secretProtector: protector,
     fetchImpl: async (url, init) => {
       const pathname = new URL(url).pathname;
       requests.push(`${init.method} ${pathname}`);
       if (pathname.endsWith("/auth/login")) return jsonResponse(authResponse());
-      if (pathname.endsWith("/devices")) return jsonResponse([device]);
+      if (pathname.endsWith("/devices")) return jsonResponse([peer, device]);
       if (pathname.endsWith("/hosts") && init.method === "GET") {
-        return jsonResponse([{ ...disabledHost, status: desiredOnline ? "online" : "disabled", desiredOnline }]);
+        return jsonResponse([otherHost, { ...disabledHost, status: desiredOnline ? "online" : "disabled", desiredOnline }]);
       }
       if (pathname.endsWith("/enable")) return jsonResponse({ ...disabledHost, status: "offline" });
       if (pathname.endsWith("/hosts/host-existing") && init.method === "PATCH") {
@@ -334,13 +429,22 @@ test("Online Host reuses devices and hosts, enables disabled hosts, and can disa
       }
       return jsonResponse({ error: { code: "UNEXPECTED", message: pathname } }, 500);
     },
+  };
+  const seed = new PlatformClient(options);
+  writeSession(seed.sessionPath, {
+    platformUrl: seed.baseUrl, ...authResponse(), deviceId: device.id, deviceSecret: "saved-device-secret",
   });
+  const client = new PlatformClient(options);
 
   await client.login("owner@example.com", "a-secure-password");
-  assert.equal((await client.setOnline(true)).online, true);
+  const shared = await client.setOnline(true);
+  assert.equal(shared.online, true);
+  assert.equal(shared.host.id, disabledHost.id);
+  assert.equal(shared.devicePaired, true);
   assert.equal((await client.setOnline(false)).online, false);
   assert.equal(requests.some((entry) => entry.includes("pairing-code")), false);
   assert.equal(requests.includes("POST /api/v1/hosts/host-existing/enable"), true);
+  assert.equal(requests.some((entry) => entry.includes("other-host")), false);
 });
 
 test("Online Host requires authentication and handles absent hosts during disable", async (t) => {
@@ -370,7 +474,7 @@ test("Online Host requires authentication and handles absent hosts during disabl
 test("corrupt or unsupported persisted sessions are ignored safely", async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "cag-platform-corrupt-session-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const sessionPath = path.join(directory, "platform-session.json");
+  const sessionPath = new PlatformClient({ userDataPath: directory, secretProtector: protector }).sessionPath;
 
   for (const content of [
     "not json",
@@ -464,4 +568,100 @@ test("production Online Host obtains a single-use Tunnel Token and waits for Rel
   assert.equal(failedResume.online, true);
   assert.equal(failedResume.error.code, "RELAY_UNREACHABLE");
   assert.deepEqual(client.disconnectRelay(), { ready: false });
+});
+
+test("self-hosted preflight checks the platform and secure Relay without sending platform credentials", async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "cag-platform-preflight-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const calls = [];
+  let relayUrl = "wss://relay.office.internal/agent";
+  let compatible = true;
+  const client = new PlatformClient({
+    userDataPath: directory, secretProtector: protector, baseUrl: "https://office.internal", scope: "lan",
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith("/auth/login")) return jsonResponse(authResponse());
+      return jsonResponse(compatible ? {
+        relayUrl, relayProtocolVersion: 1, relayEnabled: true, localProxyEnabled: false,
+        allowedPublicRoutes: ["GET /v1/models"],
+      } : { ok: true });
+    },
+  });
+  await client.login("owner@example.com", "a-secure-password");
+  assert.equal((await client.checkServer()).relayConfigured, true);
+  const probe = calls.at(-1);
+  assert.equal(probe.url, "https://office.internal/api/v1/platform/config");
+  assert.equal(probe.init.headers.Authorization, undefined);
+  assert.equal(probe.init.credentials, "omit");
+  assert.equal(probe.init.redirect, "error");
+  relayUrl = "ws://localhost/agent";
+  assert.equal((await client.checkServer()).relayConfigured, false);
+  await assert.rejects(() => client.setOnline(true), { code: "RELAY_NOT_READY" });
+  compatible = false;
+  await assert.rejects(() => client.checkServer(), { code: "PLATFORM_NOT_COMPATIBLE" });
+});
+
+test("self-hosted route checks use system DNS for LAN and public DNS for public scope", async () => {
+  const requestId = `req_${"1".repeat(32)}`;
+  for (const scope of ["lan", "public"]) {
+    const calls = [];
+    const baseUrl = scope === "lan" ? "https://gateway.office.internal" : "https://api.example.test";
+    assert.deepEqual(normalizePlatformConnection({ scope, baseUrl: baseUrl + "/" }), { scope, baseUrl });
+    const provider = platformHostProbeProvider({
+      online: true, platformScope: scope, host: { openAiBaseUrl: baseUrl + "/h/h-test/v1/" },
+    });
+    const probe = (url, init) => {
+      assert.equal(new Headers(init.headers).has("Authorization"), false);
+      calls.push(new URL(url).pathname);
+      return url.endsWith("/health") ? jsonResponse({ ok: true }) : new Response(
+        JSON.stringify({ error: { code: "invalid_api_key" } }),
+        { status: 401, headers: { "content-type": "application/json", "www-authenticate": "Bearer", "x-request-id": requestId } },
+      );
+    };
+    const result = await checkOnlineHost(provider, {
+      fetchImpl: (url, init) => { assert.equal(scope, "lan"); return probe(url, init); },
+      resolvePublicAddresses: (hostname) => {
+        assert.equal(scope, "public");
+        assert.equal(hostname, "api.example.test");
+        return ["1.1.1.1"];
+      },
+      publicFetchImpl: probe,
+    });
+    assert.deepEqual(calls, ["/h/h-test/health", "/h/h-test/v1/models"]);
+    assert.equal(result.ok, true);
+    assert.equal(result.networkPath, scope === "lan" ? "system-dns" : "public-edge");
+  }
+  for (const baseUrl of ["http://10.1.1.15", "https://user:pass@gateway.local", "https://gateway.local/api", "https://gateway.local/?key=1"]) {
+    assert.throws(() => normalizePlatformConnection({ scope: "lan", baseUrl }), { code: "PLATFORM_ADDRESS_INVALID" });
+  }
+  assert.throws(() => platformHostProbeProvider({
+    online: true, platformScope: "lan", host: { openAiBaseUrl: "https://127.0.0.1/v1" },
+  }), { code: "PLATFORM_API_ADDRESS_INVALID" });
+});
+
+test("stopping Relay sharing while the platform is unavailable does not resume it on the next launch", async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "cag-platform-offline-stop-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = { id: "host-existing", deviceId: "device-here", status: "online", desiredOnline: true };
+  let relayClosed = false;
+  const options = {
+    userDataPath: directory, secretProtector: protector,
+    fetchImpl: async () => { throw new Error("offline"); },
+    relayAgent: { start: async () => assert.fail("unexpected start"), stop: () => { relayClosed = true; } },
+  };
+  const seed = new PlatformClient(options);
+  writeSession(seed.sessionPath, {
+    platformUrl: seed.baseUrl, ...authResponse(), deviceId: host.deviceId, deviceSecret: "saved-device-secret", host,
+  });
+  const stopped = new PlatformClient(options);
+  await assert.rejects(() => stopped.setOnline(false), { code: "PLATFORM_UNREACHABLE" });
+  assert.equal(relayClosed, true);
+  const restored = new PlatformClient({
+    userDataPath: directory, secretProtector: protector,
+    fetchImpl: async (url) => url.endsWith("/auth/session") ? jsonResponse({ user: authResponse().user }) : jsonResponse([host]),
+    relayAgent: { start: async () => assert.fail("sharing was stopped locally"), stop() {} },
+  });
+  const account = await restored.resumeOnlineHost();
+  assert.equal(account.sharingRequested, false);
+  assert.equal(account.online, false);
 });

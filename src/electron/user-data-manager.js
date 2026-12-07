@@ -103,6 +103,9 @@ export function sanitizePreferences(value) {
     const speed = cleanString(value.runConfig.speed, 32);
     const runConfig = {};
     if (model) runConfig.model = model;
+    const modelId = cleanString(value.runConfig.modelId, 128);
+    if (modelId && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(modelId)) runConfig.modelId = modelId;
+    if (["codex", "claude"].includes(value.runConfig.provider)) runConfig.provider = value.runConfig.provider;
     if (effort) runConfig.effort = effort;
     if (speed) runConfig.speed = speed;
     if (Object.keys(runConfig).length) result.runConfig = runConfig;

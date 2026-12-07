@@ -189,6 +189,37 @@ async function startCompatibilityServer(options = {}) {
   });
 }
 
+test("per-request output limits are rejected before creating a model task", async () => {
+  const runner = new StreamingFakeRunner();
+  const handle = await startCompatibilityServer({ runner });
+  try {
+    const headers = gatewayHeaders(await createGatewayKey(handle));
+    const responses = { model: "test-model", input: "Say hello" };
+    const chat = { model: responses.model, messages: [{ role: "user", content: "Say hello" }] };
+    for (const [pathname, body, param] of [
+      ["/v1/responses", responses, "max_output_tokens"],
+      ["/v1/chat/completions", chat, "max_completion_tokens"],
+      ["/v1/chat/completions", chat, "max_tokens"],
+    ]) {
+      const { response, payload } = await jsonRequest(handle.url, pathname, {
+        method: "POST", headers, body: { ...body, stream: true, [param]: 1 },
+      });
+      assert.equal(response.status, 400);
+      assert.equal(payload.error.code, "unsupported_parameter");
+      assert.equal(payload.error.param, param);
+    }
+    assert.equal(runner.calls, 0);
+    const allowed = await jsonRequest(handle.url, "/v1/responses", {
+      method: "POST", headers, body: { ...responses, max_output_tokens: null },
+    });
+    assert.equal(allowed.response.status, 200);
+    assert.equal(allowed.payload.max_output_tokens, null);
+    assert.equal(runner.calls, 1);
+  } finally {
+    await handle.close();
+  }
+});
+
 test("OpenAI models, Responses, and Chat Completions return compatible non-streaming objects", async () => {
   const handle = await startCompatibilityServer();
   try {

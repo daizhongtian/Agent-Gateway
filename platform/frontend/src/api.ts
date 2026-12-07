@@ -17,6 +17,8 @@ import type {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? ''
 const CSRF_COOKIE = 'ccc_platform_csrf'
+let sessionVersion = 0
+let refreshInFlight: Promise<void> | undefined
 
 export class ApiError extends Error {
   constructor(
@@ -36,7 +38,15 @@ function cookie(name: string): string | null {
   return match ? decodeURIComponent(match.slice(prefix.length)) : null
 }
 
+function refreshSession() {
+  refreshInFlight ??= request<AuthResponse>('/api/v1/auth/refresh', { method: 'POST', body: '{}' }, false)
+    .then(() => { sessionVersion++ })
+    .finally(() => { refreshInFlight = undefined })
+  return refreshInFlight
+}
+
 async function request<T>(path: string, init: RequestInit = {}, allowRefresh = true): Promise<T> {
+  const versionAtDispatch = sessionVersion
   const method = (init.method ?? 'GET').toUpperCase()
   const headers = new Headers(init.headers)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
@@ -58,7 +68,8 @@ async function request<T>(path: string, init: RequestInit = {}, allowRefresh = t
   ].includes(path)
   if (response.status === 401 && allowRefresh && refreshable) {
     try {
-      await request<AuthResponse>('/api/v1/auth/refresh', { method: 'POST', body: '{}' }, false)
+      // Requests dispatched before a successful refresh may still return the old 401.
+      if (refreshInFlight || versionAtDispatch === sessionVersion) await refreshSession()
       return request<T>(path, init, false)
     } catch {
       // The original 401 is more useful to callers than a refresh failure.

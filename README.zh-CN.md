@@ -118,6 +118,8 @@ npm start
 npm run server
 ```
 
+独立服务启动时会通过已安装的 Codex 运行时同步模型。配置了 `ANTHROPIC_API_KEY` 时，也会同步该 Key 可用的 Claude 模型。
+
 平台开发需要单独配置 Java、Node.js、PostgreSQL 或 Docker，具体请查看 [platform/README.md](platform/README.md)。
 
 ## 文档

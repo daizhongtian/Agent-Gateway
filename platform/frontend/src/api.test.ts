@@ -64,6 +64,31 @@ describe('platform API client', () => {
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-CSRF-Token')).toBe('csrf-refresh')
   })
 
+  it('shares one rotation across overlapping requests and late 401 responses', async () => {
+    let finishRefresh!: (response: Response) => void
+    let finishStaleHostRequest!: (response: Response) => void
+    const refresh = new Promise<Response>((resolve) => { finishRefresh = resolve })
+    const staleHostRequest = new Promise<Response>((resolve) => { finishStaleHostRequest = resolve })
+    const counts = new Map<string, number>()
+    const unauthorized = () => jsonResponse({ error: { code: 'SESSION_EXPIRED' } }, 401)
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input)
+      const call = (counts.get(url) ?? 0) + 1
+      counts.set(url, call)
+      if (url === '/api/v1/auth/refresh') return call === 1 ? refresh : unauthorized()
+      if (call === 1) return url === '/api/v1/hosts' ? staleHostRequest : unauthorized()
+      return jsonResponse(url === '/api/v1/auth/session' ? { user: { id: 'u1' } } : [])
+    })
+
+    const requests = Promise.all([api.devices(), api.session(), api.hosts()])
+    await vi.waitFor(() => expect(counts.get('/api/v1/auth/refresh')).toBe(1))
+    finishRefresh(jsonResponse({ user: { id: 'u1' } }))
+    await vi.waitFor(() => expect(counts.get('/api/v1/devices')).toBe(2))
+    finishStaleHostRequest(unauthorized())
+    await expect(requests).resolves.toEqual([[], { user: { id: 'u1' } }, []])
+    expect(counts.get('/api/v1/auth/refresh')).toBe(1)
+  })
+
   it('does not recursively refresh failed login or refresh calls', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: { code: 'INVALID_CREDENTIALS', message: 'Bad login' } }, 401))
 

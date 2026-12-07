@@ -91,7 +91,10 @@ test("public Relay forwards authenticated GET and POST requests to the desktop l
   child.stdout.on("data", (chunk) => { childOutput += chunk.toString(); });
   child.stderr.on("data", (chunk) => { childOutput += chunk.toString(); });
 
-  const agent = new RelayAgent({ reconnectBaseMs: 50 });
+  const agent = new RelayAgent({
+    reconnectBaseMs: 50,
+    resolveGatewayKey: (token) => token === "ccc_live_test",
+  });
   t.after(async () => {
     agent.close();
     child.kill();
@@ -108,16 +111,25 @@ test("public Relay forwards authenticated GET and POST requests to the desktop l
     }),
   });
 
-  const health = await fetch(`http://127.0.0.1:${relayPort}/h/${SLUG}/health`);
+  const health = await fetch(`http://127.0.0.1:${relayPort}/h/${SLUG}/health`, {
+    headers: { Origin: "https://console.example.test" },
+  });
   const healthPayload = await health.json();
   if (health.status !== 200) throw new Error(`${JSON.stringify(healthPayload)}\n${childOutput}`);
-  assert.equal(healthPayload.online, true);
+  assert.deepEqual(healthPayload, {
+    ok: true, product: "agent-gateway", status: "ok", online: true, relay: "relay-e2e",
+  });
+  assert.equal(health.headers.get("access-control-allow-origin"), "*");
 
   const models = await fetch(`http://127.0.0.1:${relayPort}/h/${SLUG}/v1/models`);
   assert.equal(models.status, 401);
   assert.equal(models.headers.get("www-authenticate"), "Bearer");
   assert.equal(models.headers.get("x-request-id"), REQUEST_ID);
   assert.equal((await models.json()).error.code, "invalid_api_key");
+  const privateToken = await fetch(`http://127.0.0.1:${relayPort}/h/${SLUG}/v1/models`, {
+    headers: { Authorization: "Bearer fixture-admin-token", Cookie: "codex_desktop_session=fixture-control" },
+  });
+  assert.equal(privateToken.status, 401);
 
   const requestBody = { model: "gpt-test", input: "relay round trip" };
   const responses = await fetch(`http://127.0.0.1:${relayPort}/h/${SLUG}/v1/responses`, {
@@ -130,9 +142,11 @@ test("public Relay forwards authenticated GET and POST requests to the desktop l
   assert.deepEqual(responsesPayload.received, requestBody);
   assert.deepEqual(gatewayCalls.map(({ method, url }) => `${method} ${url}`), [
     "GET /v1/models",
+    "GET /v1/models",
     "POST /v1/responses",
   ]);
-  assert.equal(gatewayCalls[1].authorization, "Bearer ccc_live_test");
+  assert.equal(gatewayCalls[1].authorization, "GatewayKeyRequired");
+  assert.equal(gatewayCalls[2].authorization, "Bearer ccc_live_test");
 
   agent.stop();
   await waitFor(() => presence.disconnects > 0, 3000, childOutput);

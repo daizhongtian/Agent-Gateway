@@ -96,6 +96,8 @@ paths:
         New inference requests return HTTP 429 after the key reaches its cumulative
         token limit. Because output size is not known in advance, the final accepted
         request can finish above that limit.
+        A non-null `max_output_tokens` returns HTTP 400 because model tasks do not
+        support per-request output token limits.
       security: [{ gatewayKey: [] }]
       requestBody:
         required: true
@@ -134,6 +136,8 @@ paths:
         matching tool-role message. New inference requests return
         HTTP 429 after the key reaches its cumulative token limit; the final accepted
         request can finish above that limit because output size is not known in advance.
+        A non-null `max_completion_tokens` or `max_tokens` returns HTTP 400 because
+        model tasks do not support per-request output token limits.
       security: [{ gatewayKey: [] }]
       requestBody:
         required: true
@@ -1066,7 +1070,6 @@ components:
             - { type: string, enum: [auto, none, required] }
             - { type: object, additionalProperties: true }
         parallel_tool_calls: { type: boolean, default: true }
-        max_output_tokens: { type: integer, minimum: 1 }
         metadata: { type: object }
     OpenAIResponseMessageInput:
       type: object
@@ -1261,10 +1264,12 @@ components:
             properties:
               id: { type: string }
               label: { type: string }
+              provider: { $ref: '#/components/schemas/ModelProvider' }
               default: { type: boolean }
+              defaultEffort: { type: string }
               efforts:
                 type: array
-                items: { type: string, enum: [low, medium, high, xhigh, max] }
+                items: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
         efforts:
           type: array
           items: { type: string, enum: [low, medium, high, xhigh, max] }
@@ -1360,13 +1365,17 @@ components:
     Permission:
       type: string
       enum: [read-only, workspace-write, danger-full-access]
+    ModelProvider:
+      type: string
+      enum: [codex, claude]
     TaskPreset:
       type: object
-      required: [model, modelLabel, effort, speed, permission, approvalPolicy]
+      required: [provider, model, modelLabel, effort, speed, permission, approvalPolicy]
       properties:
+        provider: { $ref: '#/components/schemas/ModelProvider' }
         model: { type: string }
         modelLabel: { type: string }
-        effort: { type: string, enum: [minimal, low, medium, high, xhigh, max] }
+        effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
         speed: { type: string, enum: [standard, fast] }
         permission: { type: string, enum: [read-only, workspace-write] }
         approvalPolicy: { type: string, enum: [untrusted, never] }
@@ -1396,12 +1405,14 @@ components:
         active: { type: boolean }
     GatewayKeyCreate:
       type: object
+      description: The provider defaults to Codex. Claude keys require a synchronized model and use read-only permission, standard speed, and default reasoning effort (`none`).
       properties:
         name: { type: string, maxLength: 80 }
-        model: { type: string, description: Must be returned by `GET /api/v1/models`. }
-        effort: { type: string, enum: [low, medium, high, xhigh, max], default: high }
+        provider: { $ref: '#/components/schemas/ModelProvider' }
+        model: { type: string, description: Select a model returned by `GET /api/v1/models` for the provider. Catalog entries without a provider are Codex models. }
+        effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
         speed: { type: string, enum: [standard, fast], default: standard }
-        permission: { type: string, enum: [read-only, workspace-write], default: workspace-write }
+        permission: { type: string, enum: [read-only, workspace-write] }
         tokenLimit: { type: [integer, 'null'], minimum: 1, maximum: 1000000000000 }
         expiresAt: { type: [string, 'null'], format: date-time }
     GatewayKeySettingsUpdate:
@@ -1466,8 +1477,9 @@ components:
         - $ref: '#/components/schemas/TaskCreateBase'
         - type: object
           properties:
+            provider: { $ref: '#/components/schemas/ModelProvider' }
             model: { type: string }
-            effort: { type: string, enum: [low, medium, high, xhigh, max], default: high }
+            effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
             speed: { type: string, enum: [standard, fast], default: standard }
             permission: { $ref: '#/components/schemas/Permission' }
             sandboxMode: { $ref: '#/components/schemas/Permission', deprecated: true }
@@ -1484,7 +1496,7 @@ components:
                 projectless: { const: true }
             - required: [projectId]
             - required: [projectPath]
-      description: Key preset supplies model, effort, speed, permission, and approval policy. Select an explicit registered project or set `projectless` true.
+      description: Key preset supplies provider, model, effort, speed, permission, and approval policy. Select an explicit registered project or set `projectless` true.
     TaskFile:
       type: object
       required: [id, name, mimeType, size, kind, textExtracted, extraction]
@@ -1511,6 +1523,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         status: { $ref: '#/components/schemas/TaskStatus' }
+        provider: { $ref: '#/components/schemas/ModelProvider' }
         model: { type: string }
         modelLabel: { type: string }
         effort: { type: string }

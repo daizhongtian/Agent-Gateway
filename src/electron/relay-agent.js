@@ -1,6 +1,7 @@
 import http from "node:http";
 import { once } from "node:events";
 import { WebSocket } from "ws";
+import { bearerToken } from "../server/auth.js";
 
 const PROTOCOL = "ccc-relay-v1";
 const CONTROL_LIMIT_BYTES = 16 * 1024;
@@ -15,6 +16,9 @@ const ALLOWED_ROUTES = new Map([
   ["POST /v1/responses", true],
   ["POST /v1/chat/completions", true],
 ]);
+export function isSharedModelRoute(method, path) {
+  return ALLOWED_ROUTES.has(`${method} ${path}`);
+}
 const REQUEST_HEADERS = new Set([
   "authorization", "content-type", "accept", "openai-beta", "openai-organization",
   "openai-project", "x-client-request-id",
@@ -28,12 +32,16 @@ export class RelayAgent {
     WebSocketImpl = WebSocket,
     httpModule = http,
     reconnectBaseMs = 1000,
+    ca,
+    resolveGatewayKey,
     heartbeatTimeoutMs = DEFAULT_HEARTBEAT_TIMEOUT_MS,
     heartbeatCheckMs = DEFAULT_HEARTBEAT_CHECK_MS,
   } = {}) {
     this.WebSocketImpl = WebSocketImpl;
     this.httpModule = httpModule;
     this.reconnectBaseMs = reconnectBaseMs;
+    this.ca = ca;
+    this.resolveGatewayKey = resolveGatewayKey;
     this.httpAgent = new httpModule.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4 });
     this.socket = null;
     this.streams = new Map();
@@ -104,6 +112,7 @@ export class RelayAgent {
 
   async #connectOnce() {
     const ticket = await this.getTicket();
+    if (!this.desired) throw new Error("The Relay connection was stopped.");
     const url = safeRelayUrl(ticket?.relayUrl);
     if (!ticket?.token || Number(ticket.protocolVersion) !== 1) throw new Error("The platform returned an invalid Tunnel Token.");
     const socket = new this.WebSocketImpl(url, PROTOCOL, {
@@ -111,6 +120,7 @@ export class RelayAgent {
       handshakeTimeout: 10_000,
       maxPayload: DEFAULT_CHUNK_BYTES + 16,
       perMessageDeflate: false,
+      ca: this.ca,
     });
     this.socket = socket;
     this.lastRelayMessageAt = Date.now();
@@ -248,11 +258,22 @@ export class RelayAgent {
     }
     const method = String(frame.payload?.method || "").toUpperCase();
     const path = String(frame.payload?.path || "");
-    if (!ALLOWED_ROUTES.has(`${method} ${path}`)) {
+    if (!isSharedModelRoute(method, path)) {
       sendControl(socket, envelope("ERROR", frame.streamId, { code: "ROUTE_NOT_ALLOWED" }));
       return;
     }
     const headers = filteredHeaders(frame.payload?.headers || {}, REQUEST_HEADERS);
+    if (this.resolveGatewayKey) {
+      const token = bearerToken(headers.authorization);
+      let accepted = false;
+      try {
+        accepted = Boolean(token && this.resolveGatewayKey(token));
+      } catch {
+        // The loopback Gateway will return its normal authentication error.
+      }
+      // An explicit invalid scheme also prevents fallback to desktop authorization.
+      if (!accepted) headers.authorization = "GatewayKeyRequired";
+    }
     headers.host = `127.0.0.1:${this.localPort}`;
     const localRequest = this.httpModule.request({
       protocol: "http:",

@@ -25,7 +25,16 @@ class VisualRunner {
     this.runCount = 0;
   }
 
-  run() {
+  run(task) {
+    if (task.prompt.includes("desktop-key-check")) {
+      return {
+        promise: Promise.resolve({
+          content: `OK · ${task.provider}`,
+          usage: { input_tokens: 6, output_tokens: 2 },
+        }),
+        cancel() {},
+      };
+    }
     const shouldSucceed = this.runCount < 2;
     this.runCount += 1;
     let resolveExecution;
@@ -168,6 +177,28 @@ async function waitForPageCondition(expression, label, timeoutMs = 15_000) {
 async function screenshot(filename) {
   const result = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
   await writeFile(path.join(outputDirectory, filename), Buffer.from(result.data, "base64"));
+}
+
+async function clickVisible(selector) {
+  const position = await evaluate(`(() => {
+    const item = document.querySelector(${JSON.stringify(selector)});
+    if (!item || item.disabled || !item.checkVisibility()) return { hit: false, disabled: item?.disabled, hidden: !item?.checkVisibility() };
+    const locate = () => {
+      const box = item.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      const target = document.elementFromPoint(x, y);
+      return { x, y, hit: item.contains(target), target: target?.id || target?.className };
+    };
+    item.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    const nearest = locate();
+    if (nearest.hit) return nearest;
+    item.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return locate();
+  })()`);
+  assert.ok(position.hit, `Expected a visible clickable control: ${selector}, ${JSON.stringify(position)}`);
+  const { x, y } = position;
+  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
 }
 
 try {
@@ -921,15 +952,22 @@ try {
       runtime: { status: 'available', version: '0.144.4', arch: 'x64' },
       cli: { status: 'missing', version: null },
       app: { status: 'missing', version: null },
-      auth: { status: loggedIn ? 'logged-in' : 'logged-out', method: loggedIn ? 'chatgpt' : null },
+      auth: {
+        status: loggedIn ? 'logged-in' : 'logged-out',
+        method: loggedIn ? 'chatgpt' : null,
+        email: loggedIn ? 'tester@example.test' : null,
+      },
       consumesTokens: false,
     });
     window.codexDesktop = {
       checkCodexReadiness: async () => readiness(false),
       connectCodingAgent: async (providerId) => {
         window.__connectedCodingAgent = providerId;
+        const completed = await new Promise((resolve) => { window.__finishCodexSignIn = resolve; });
+        if (!completed) return { ok: false, code: 'LOGIN_CANCELLED' };
         return { ok: true, providerId, readiness: readiness(true) };
       },
+      cancelCodingAgentLogin: async () => window.__finishCodexSignIn(false),
     };
     document.querySelector('#refreshCodexReadiness').click();
   })()`);
@@ -959,7 +997,22 @@ try {
   await evaluate("document.querySelector('#codexReadinessPanel').scrollIntoView({ block: 'start' })");
   await wait(150);
   await screenshot("ui-connect-chatgpt-english.png");
+  handle.modelCatalog.replace([
+    { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", default: true, defaultEffort: "low", efforts: ["low", "max"] },
+    { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", defaultEffort: "low", efforts: ["low", "max"] },
+  ]);
   await evaluate("document.querySelector('#connectChatGpt').click()");
+  const loginPending = await evaluate(`(() => ({
+    label: document.querySelector('#connectChatGptLabel').textContent,
+    cancelVisible: getComputedStyle(document.querySelector('#cancelCodexLogin')).display !== 'none',
+  }))()`);
+  assert.deepEqual(loginPending, { label: "Waiting for browser sign-in…", cancelVisible: true });
+  await evaluate("document.querySelector('#cancelCodexLogin').click()");
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (await evaluate("!document.querySelector('#connectChatGpt').disabled")) break;
+    await wait(100);
+  }
+  await evaluate("document.querySelector('#connectChatGpt').click(); window.__finishCodexSignIn(true)");
   for (let attempt = 0; attempt < 30; attempt += 1) {
     if (await evaluate("document.querySelector('#readinessOverallText').textContent === 'Environment ready'")) break;
     await wait(100);
@@ -968,11 +1021,15 @@ try {
     providerId: window.__connectedCodingAgent,
     overall: document.querySelector('#readinessOverallText').textContent,
     guideHidden: document.querySelector('#readinessGuide').hidden,
+    accountEmail: document.querySelector('#readinessAuthDetail').textContent,
+    keyModels: [...document.querySelector('#apiKeyModel').options].map(({ value }) => value),
   }))()`);
   assert.deepEqual(chatGptConnectedState, {
     providerId: "chatgpt-codex",
     overall: "Environment ready",
     guideHidden: true,
+    accountEmail: "tester@example.test",
+    keyModels: ["gpt-6.2-sol", "gpt-6.2-astra"],
   });
 
   await evaluate("document.querySelector('.key-settings').click()");
@@ -1057,8 +1114,291 @@ try {
   assert.equal(mobileState.apiKeysBeforeDashboard, true);
   await screenshot("ui-home-mobile.png");
 
-  await writeFile(path.join(outputDirectory, "visual-report.json"), `${JSON.stringify({ report, platformAccountState, englishState, settingsState, lightThemeState, modelState, apiKeyBefore, gatewayDisabledState, usageResetState, advancedChineseState, apiKeyReopened, populatedLightState, revealedKeyState, gatewayMonitorState, projectlessSelection, imageInputState, fileInputState, failureState, dynamicEnglishState, chatGptConnectState, chatGptConnectedState, advancedEnglishState, deletionState, mobileState }, null, 2)}\n`);
-  console.log(JSON.stringify({ outputDirectory, report, platformAccountState, englishState, settingsState, lightThemeState, modelState, apiKeyBefore, gatewayDisabledState, usageResetState, advancedChineseState, apiKeyReopened, populatedLightState, revealedKeyState, gatewayMonitorState, projectlessSelection, imageInputState, fileInputState, failureState, dynamicEnglishState, chatGptConnectState, chatGptConnectedState, advancedEnglishState, deletionState, mobileState }));
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1360, height: 880, deviceScaleFactor: 1, mobile: false });
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `window.__desktopErrors = [];
+    addEventListener('error', e => window.__desktopErrors.push(e.message));
+    addEventListener('unhandledrejection', e => window.__desktopErrors.push(String(e.reason)));
+    window.__sharingActions = [];
+    window.__sharingClipboard = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (value) => { window.__sharingClipboard.push(value); } },
+    });
+    const adapters = [
+      { name: 'Wi-Fi', address: '192.168.10.5', prefix: 24 },
+      { name: 'Ethernet', address: '10.20.1.5', prefix: 24 },
+    ];
+    let lan = { active: false, adapters };
+    let tailscale = { installed: true, connected: false, active: false, error: { code: 'TAILSCALE_NOT_CONNECTED' } };
+    window.__connectTestTailscale = () => { tailscale = { installed: true, connected: true, active: false }; };
+    let platform = { signedIn: false, online: false, platformScope: 'official' };
+    let signedIn = false;
+    const readiness = () => ({
+      ready: signedIn, overall: signedIn ? 'ready' : 'login-required', modelSync: signedIn ? 'ready' : undefined,
+      runtime: { status: 'available' }, auth: { status: signedIn ? 'logged-in' : 'logged-out', method: 'chatgpt' },
+      consumesTokens: false,
+    });
+    window.codexDesktop = {
+      getLanSharing: async () => lan,
+      startLanSharing: async (address) => {
+        window.__sharingActions.push(['lan', address]);
+        lan = { active: true, adapters, address, baseUrl: 'http://' + address + ':4311/v1' };
+        tailscale = { ...tailscale, active: false, baseUrl: null };
+        return { lan, tailscale, account: platform };
+      },
+      getTailscaleSharing: async () => tailscale,
+      startTailscaleSharing: async () => {
+        window.__sharingActions.push(['tailscale', tailscale.connected]);
+        if (!tailscale.connected) return { tailscale, error: tailscale.error };
+        lan = { active: false, adapters };
+        tailscale = { installed: true, connected: true, active: true, baseUrl: 'https://desktop.test-network.ts.net:8443/v1' };
+        return { lan, tailscale, account: platform };
+      },
+      stopApiSharing: async () => {
+        window.__sharingActions.push(['stop']);
+        lan = { active: false, adapters };
+        tailscale = { ...tailscale, active: false, baseUrl: null };
+        platform = { ...platform, online: false, sharingRequested: false, relayConnected: false, verification: null };
+        return { lan, tailscale, account: platform };
+      },
+      getPlatformAccount: async () => platform,
+      configurePlatformConnection: async ({ scope, baseUrl }) => {
+        if (!baseUrl.startsWith('https://')) return { ok: false, error: { code: 'PLATFORM_ADDRESS_INVALID' } };
+        window.__sharingActions.push(['configure', scope, baseUrl]);
+        platform = { signedIn: false, online: false, platformScope: scope, platformUrl: baseUrl, relayConfigured: true };
+        return { ok: true, account: platform };
+      },
+      platformBrowserLogin: async () => {
+        window.__sharingActions.push(['login', platform.platformScope]);
+        platform = { ...platform, signedIn: true, user: { displayName: 'Office tester' } };
+        return platform;
+      },
+      setPlatformHostEnabled: async (enabled) => {
+        window.__sharingActions.push(['relay', enabled, platform.platformScope]);
+        if (enabled) {
+          lan = { active: false, adapters };
+          tailscale = { ...tailscale, active: false, baseUrl: null };
+        }
+        const baseUrl = platform.platformUrl + '/h/h-desktopfixture123/v1';
+        platform = {
+          ...platform, online: enabled, sharingRequested: enabled, devicePaired: true, relayConnected: enabled,
+          host: { openAiBaseUrl: baseUrl, desiredOnline: enabled }, verification: enabled ? { ok: true, baseUrl } : null,
+        };
+        return platform;
+      },
+      checkCodexReadiness: async () => readiness(),
+      connectCodingAgent: async () => { signedIn = true; return { ok: true, readiness: readiness() }; },
+      getClaudeStatus: async () => ({ configured: false, modelCount: 0 }),
+      syncClaudeModels: async (key) => {
+        if (key === 'fixture-claude-key') window.__claudeCredentialReceived = true;
+        return window.__claudeCredentialReceived ? { ok: true, configured: true, modelCount: 1 }
+          : { ok: false, configured: false, modelCount: 0, message: 'Claude API Key 未通过认证。' };
+      },
+    };`,
+  });
+  await evaluate(`localStorage.setItem('codex.runConfig', JSON.stringify({
+    model: 'Previously saved Haiku label', modelId: 'claude-haiku-5-5', provider: 'claude', effort: 'None', speed: 'Standard'
+  }))`);
+  await cdp.send("Page.reload");
+  await waitForPageCondition("document.querySelector('#claudeConnectionSettings')?.hidden === false", "Claude desktop settings");
+  await evaluate("document.querySelector('#languageSelect').value = 'zh'; document.querySelector('#languageSelect').dispatchEvent(new Event('change'))");
+  assert.equal(await evaluate("document.querySelector('.desk-nav [aria-current]').dataset.deskView"), "home");
+  assert.equal(await evaluate("document.querySelector('#apiGatewayPanel').checkVisibility()"), false);
+  await screenshot("ui-desktop-overview.png");
+  await clickVisible("#deskNext");
+  await waitForPageCondition("!document.querySelector('#deskCodexAction').disabled", "Codex connection action");
+  await clickVisible("#deskCodexAction");
+  await waitForPageCondition("!document.querySelector('[data-create-for=codex]').hidden", "connected Codex");
+  assert.equal(await evaluate("document.querySelector('#currentModel').textContent"), "Previously saved Haiku label");
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('codex.runConfig')).modelId"), "claude-haiku-5-5");
+  await clickVisible("[data-create-for=codex]");
+  assert.equal(await evaluate("document.querySelector('#apiKeyProvider').value"), "codex");
+  await evaluate("document.querySelector('#apiKeyName').value = 'Codex desktop test'");
+  await clickVisible("#generateApiKey");
+  await waitForPageCondition("document.querySelector('#apiKeyList').textContent.includes('Codex desktop test')", "Codex key");
+  await clickVisible("#deskTestNew");
+  await evaluate("document.querySelector('#deskTestPrompt').value = 'desktop-key-check'");
+  await clickVisible("#deskSendTest");
+  await waitForPageCondition("document.querySelector('#deskTestResponse').textContent === 'OK · codex'", "Codex response through its gateway key");
+  assert.match(await evaluate("document.querySelector('#deskTestMetrics').textContent"), /gpt-6\.2-sol.*8 Token/);
+  await clickVisible("#deskCloseTest");
+  await clickVisible("#settingsButton");
+  await clickVisible("#deskSettingsConnections");
+  await clickVisible("#deskClaudeAction");
+  assert.equal(await evaluate("document.querySelector('#claudeConnectionKey').checkVisibility()"), true);
+  assert.equal(await evaluate("document.querySelector('#claudeConnectionKey').type"), "password");
+  assert.equal(await evaluate(`document.querySelector('#apiKeyProvider option[value="claude"]').disabled`), true);
+  await evaluate("document.querySelector('#claudeConnectionKey').value = 'fixture-invalid'");
+  await clickVisible("#syncClaudeConnection");
+  await waitForPageCondition("document.querySelector('#deskClaudeError').checkVisibility()", "inline Claude error");
+  handle.providerModels.get("claude").replace([
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", defaultEffort: "none", efforts: ["none"] },
+  ]);
+  await evaluate("document.querySelector('#claudeConnectionKey').value = 'fixture-claude-key'");
+  await clickVisible("#syncClaudeConnection");
+  await waitForPageCondition(`!document.querySelector('#apiKeyProvider option[value="claude"]').disabled`, "the synchronized Claude model");
+  assert.equal(await evaluate("document.querySelector('#currentModel').textContent"), "Haiku 5.5");
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('codex.runConfig')).model"), "Haiku 5.5");
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('codex.runConfig')).effort"), "None");
+  assert.equal(await evaluate("window.__claudeCredentialReceived && document.querySelector('#claudeConnectionKey').value === ''"), true);
+  await clickVisible("[data-provider=claude] summary");
+  assert.equal(await evaluate("document.querySelector('[data-model-list=claude]').innerText"), "Haiku 5.5");
+  await evaluate("document.querySelectorAll('.toast').forEach(t => t.remove())");
+  await screenshot("ui-desktop-connections.png");
+  await clickVisible("[data-model-list=claude] button");
+  assert.equal(await evaluate("document.querySelector('#apiKeyProvider').value"), "claude");
+  assert.equal(await evaluate("document.querySelector('#apiKeyModel').value"), "claude-haiku-5-5");
+  await evaluate("document.querySelector('#apiKeyName').value = 'Claude visual test'");
+  await clickVisible("#generateApiKey");
+  await waitForPageCondition("document.querySelector('#apiKeyList').textContent.includes('Claude visual test')", "Claude Gateway key creation");
+  const claudeConnectionState = await evaluate(`(() => ({
+    models: [...document.querySelector('#apiKeyModel').options].map(({ value }) => value),
+    permission: document.querySelector('#apiKeyPermission').value,
+    permissionLocked: document.querySelector('#apiKeyPermission').disabled,
+    providerInKey: document.querySelector('#apiKeyList').textContent.includes('Haiku 5.5'),
+  }))()`);
+  assert.deepEqual(claudeConnectionState, {
+    models: ["claude-haiku-5-5"], permission: "read-only", permissionLocked: true, providerInKey: true,
+  });
+
+  await clickVisible("#hideApiKeySecret");
+  await clickVisible(".api-key-row:has(.key-identity strong) .key-test");
+  await evaluate(`(() => {
+    const select = document.querySelector('#deskTestKey');
+    select.value = [...select.options].find(option => option.textContent === 'Claude visual test').value;
+    select.dispatchEvent(new Event('change'));
+    document.querySelector('#deskTestPrompt').value = 'desktop-key-check';
+  })()`);
+  await clickVisible("#deskSendTest");
+  await waitForPageCondition("document.querySelector('#deskTestResponse').textContent === 'OK · claude'", "Claude response with the stored gateway key");
+  assert.match(await evaluate("document.querySelector('#deskTestMetrics').textContent"), /claude-haiku-5-5.*8 Token/);
+  await screenshot("ui-desktop-key-test.png");
+  const desktopCalls = await evaluate(`(async () => {
+    const keys = (await fetch('/api/v1/api-keys').then(r => r.json())).apiKeys;
+    const usage = await fetch('/api/v1/usage').then(r => r.json());
+    return keys.filter(k => ['Claude visual test', 'Codex desktop test'].includes(k.name)).map(k => {
+      const record = usage.credentials.find(c => c.credentialId === k.id);
+      return { provider: k.preset.provider, calls: record?.tasks, tokens: record?.totalTokens };
+    }).sort((a, b) => a.provider.localeCompare(b.provider));
+  })()`);
+  assert.deepEqual(desktopCalls, [{ provider: "claude", calls: 1, tokens: 8 }, { provider: "codex", calls: 1, tokens: 8 }]);
+  await clickVisible("#deskCloseTest");
+  await clickVisible(".desk-nav [data-desk-view=usage]");
+  await evaluate("const filter = document.querySelector('#gatewayKeyFilter'); filter.selectedIndex = 1; filter.dispatchEvent(new Event('change'))");
+  await waitForPageCondition("document.querySelector('#gatewayTokenCount').textContent === '8'", "monitor usage filtered to one key");
+  await clickVisible(".desk-nav [data-desk-view=home]");
+  await waitForPageCondition("document.querySelector('#deskTokens').textContent === '16'", "home usage for both keys");
+  await clickVisible("#settingsButton");
+  await clickVisible("#themeLightButton");
+  await clickVisible("#closeSettingsDialog");
+  await evaluate("document.querySelectorAll('.toast').forEach(t => t.remove())");
+  await screenshot("ui-desktop-overview-light.png");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1040, height: 680, deviceScaleFactor: 1.25, mobile: false });
+  await clickVisible(".desk-nav [data-desk-view=connections]");
+  assert.equal(await evaluate("document.body.scrollWidth === innerWidth && document.querySelector('[data-create-for=claude]').checkVisibility()"), true);
+  await screenshot("ui-desktop-connections-compact.png");
+  await evaluate("document.querySelector('#languageSelect').value = 'en'; document.querySelector('#languageSelect').dispatchEvent(new Event('change'))");
+  await waitForPageCondition("document.querySelector('.topbar h1').textContent === 'Model connections'", "English desktop navigation");
+
+  await clickVisible(".desk-nav [data-desk-view=home]");
+  await clickVisible("#deskShareStart");
+  await waitForPageCondition("document.querySelector('.topbar h1').textContent === 'Share API'", "the sharing page");
+  assert.equal(await evaluate("document.querySelector('#deskShareMode input:checked').value"), "local");
+  assert.equal(await evaluate("document.querySelector('#deskShareRelaySetup').checkVisibility()"), false);
+  assert.match(await evaluate("document.querySelector('#deskShareApi').textContent"), /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+  await clickVisible("#deskShareMode label:has(input[value=lan]) span");
+  await waitForPageCondition("!document.querySelector('#deskShareStartLan').disabled", "a detected LAN adapter");
+  await clickVisible("#deskShareStartLan");
+  await waitForPageCondition("document.querySelector('#deskShareApi').textContent === 'http://192.168.10.5:4311/v1'", "the LAN address");
+  assert.match(await evaluate("document.querySelector('#deskShareModeStatus').textContent"), /LAN sharing is on/);
+  await evaluate(`(() => {
+    const select = document.querySelector('#deskShareKey');
+    select.value = [...select.options].find(option => option.textContent === 'Claude visual test').value;
+    select.dispatchEvent(new Event('change'));
+  })()`);
+  assert.match(await evaluate("document.querySelector('#deskShareKeyDetail').textContent"), /Claude · Haiku 5\.5 · ccc_live_/);
+  await clickVisible("#deskShareCopyApi");
+  await clickVisible("#deskShareCopyKey");
+  await waitForPageCondition("window.__sharingClipboard.length === 2", "API address and Key clipboard writes");
+  assert.equal(await evaluate(`(async () => {
+    const id = document.querySelector('#deskShareKey').value;
+    const key = await fetch('/api/v1/api-keys/' + encodeURIComponent(id) + '/secret').then(r => r.json());
+    return window.__sharingClipboard[0] === 'http://192.168.10.5:4311/v1' && window.__sharingClipboard[1] === key.key;
+  })()`), true);
+  await clickVisible("#deskShareCopyExample");
+  assert.equal(await evaluate(`window.__sharingClipboard[2].includes('/v1/chat/completions')
+    && window.__sharingClipboard[2].includes('claude-haiku-5-5')
+    && !window.__sharingClipboard[2].includes(window.__sharingClipboard[1])`), true);
+  await evaluate("document.querySelectorAll('.toast').forEach(t => t.remove())");
+  await evaluate("document.querySelector('#languageSelect').value = 'zh'; document.querySelector('#languageSelect').dispatchEvent(new Event('change'))");
+  await waitForPageCondition("document.querySelector('.topbar h1').textContent === '共享 API'", "Chinese sharing page");
+  await evaluate("window.scrollTo({top: 0, behavior:'instant'})");
+  await screenshot("ui-desktop-share-lan.png");
+
+  await clickVisible("#deskShareMode label:has(input[value=tailscale]) span");
+  await waitForPageCondition("document.querySelector('#deskShareModeError').textContent.includes('登录')", "Tailscale sign-in guidance");
+  assert.equal(await evaluate("document.querySelector('#deskShareCopyApi').disabled"), true);
+  assert.equal(await evaluate("document.querySelector('#deskShareTailscaleHelp').checkVisibility()"), true);
+  assert.equal(await evaluate("document.querySelector('#deskShareRelaySetup').checkVisibility()"), false);
+  await clickVisible("#deskShareStartTailscale");
+  await waitForPageCondition("!document.querySelector('#deskShareStartTailscale').disabled", "Tailscale disconnected start response");
+  assert.equal(await evaluate("document.querySelector('#deskShareModeStatus').textContent"), "局域网共享已开启");
+  await evaluate("window.__connectTestTailscale()");
+  await clickVisible("#deskShareStartTailscale");
+  const tailscaleApi = "https://desktop.test-network.ts.net:8443/v1";
+  await waitForPageCondition(`document.querySelector('#deskShareApi').textContent === ${JSON.stringify(tailscaleApi)}`, "the private Tailscale address");
+  assert.equal(await evaluate("document.querySelector('#deskShareModeStatus').textContent"), "Tailscale 共享已开启");
+  await clickVisible("#deskShareCopyApi");
+  await clickVisible("#deskShareCopyKey");
+  await waitForPageCondition("window.__sharingClipboard.length === 5", "Tailscale address and Gateway Key copied");
+  assert.equal(await evaluate(`window.__sharingClipboard[3] === ${JSON.stringify(tailscaleApi)} && window.__sharingClipboard[4] === window.__sharingClipboard[1]`), true);
+  await clickVisible("#deskShareCopyExample");
+  assert.equal(await evaluate(`window.__sharingClipboard[5].includes(${JSON.stringify(tailscaleApi + "/chat/completions")})
+    && !window.__sharingClipboard[5].includes(window.__sharingClipboard[4])`), true);
+  await evaluate("document.querySelectorAll('.toast').forEach(t => t.remove()); window.scrollTo({top: 0, behavior:'instant'})");
+  await screenshot("ui-desktop-share-tailscale.png");
+  await clickVisible("#deskShareStop");
+  await waitForPageCondition("document.querySelector('#deskShareMode input:checked').value === 'local'", "Tailscale sharing stopped");
+  assert.deepEqual(await evaluate("window.__sharingActions"), [["lan", "192.168.10.5"], ["tailscale", false], ["tailscale", true], ["stop"]]);
+
+  await clickVisible("#deskShareMode label:has(input[value=public]) span");
+  assert.equal(await evaluate("document.querySelector('#deskShareAdvanced').open"), false);
+  await clickVisible("#deskShareAdvanced summary");
+  for (const [scope, address] of [["lan", "https://platform.office.test"], ["public", "https://gateway.public.test"]]) {
+    await clickVisible(`#deskShareScope label:has(input[value=${scope}]) span`);
+    await evaluate(`(() => {
+      const field = document.querySelector('#deskShareAddress');
+      field.value = ${JSON.stringify(address)};
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    assert.equal(await evaluate("document.querySelector('#deskShareCopyApi').disabled"), true);
+    await clickVisible("#deskShareConnect");
+    await waitForPageCondition("!document.querySelector('#deskShareEnable').disabled", "self-hosted platform sign-in");
+    await evaluate("document.querySelectorAll('.toast').forEach(t => t.remove())");
+    await clickVisible("#deskShareEnable");
+    await waitForPageCondition(`document.querySelector('#deskShareApi').textContent === ${JSON.stringify(address + "/h/h-desktopfixture123/v1")}`,
+      "the verified self-hosted API address");
+    assert.equal(await evaluate("document.querySelector('#deskSharePair').dataset.ready && document.querySelector('#deskShareRelay').dataset.ready"), "true");
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+    if (scope === "public") {
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1360, height: 990, deviceScaleFactor: 1, mobile: false });
+      await evaluate("document.querySelectorAll('.toast').forEach(t => t.remove()); window.scrollTo({top: 0, behavior:'instant'})");
+      await screenshot("ui-desktop-share-relay.png");
+    }
+  }
+  await clickVisible("#deskShareMode label:has(input[value=local]) span");
+  await waitForPageCondition("document.querySelector('#deskShareStop').hidden", "Relay sharing stopped");
+  const sharingActions = await evaluate("window.__sharingActions");
+  assert.deepEqual(sharingActions.slice(4), [
+    ["configure", "lan", "https://platform.office.test"], ["login", "lan"], ["relay", true, "lan"],
+    ["configure", "public", "https://gateway.public.test"], ["login", "public"], ["relay", true, "public"], ["stop"],
+  ]);
+  assert.equal(await evaluate("Number(document.querySelector('#deskShareApi').textContent.includes('127.0.0.1'))"), 1);
+  assert.deepEqual(await evaluate("window.__desktopErrors"), []);
+
+  const visualReport = { report, platformAccountState, englishState, settingsState, lightThemeState, modelState, apiKeyBefore, gatewayDisabledState, usageResetState, advancedChineseState, apiKeyReopened, populatedLightState, revealedKeyState, gatewayMonitorState, projectlessSelection, imageInputState, fileInputState, failureState, dynamicEnglishState, chatGptConnectState, chatGptConnectedState, advancedEnglishState, deletionState, mobileState, claudeConnectionState, desktopCalls, sharingActions };
+  await writeFile(path.join(outputDirectory, "visual-report.json"), `${JSON.stringify(visualReport, null, 2)}\n`);
+  console.log(JSON.stringify({ outputDirectory, ...visualReport }));
 } finally {
   cdp?.socket.close();
   chrome?.kill();
