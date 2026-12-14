@@ -180,7 +180,9 @@ async function screenshot(filename) {
 }
 
 async function clickVisible(selector) {
-  const position = await evaluate(`(() => {
+  // Measure after the previous navigation, viewport and language changes have painted.
+  const position = await evaluate(`(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const item = document.querySelector(${JSON.stringify(selector)});
     if (!item || item.disabled || !item.checkVisibility()) return { hit: false, disabled: item?.disabled, hidden: !item?.checkVisibility() };
     const locate = () => {
@@ -1446,8 +1448,12 @@ try {
 
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
   await evaluate("document.querySelector('#languageSelect').value='en'; document.querySelector('#languageSelect').dispatchEvent(new Event('change'))");
-  await clickVisible("#deskGuide");
-  await clickVisible("#setupCodex");
+  async function openCodexGuide() {
+    await clickVisible("#deskGuide");
+    await waitForPageCondition("document.querySelector('#setupCodex').checkVisibility() && !document.querySelector('#setupCodex').disabled", "visible Codex setup action");
+    await clickVisible("#setupCodex");
+  }
+  await openCodexGuide();
   await waitForPageCondition("document.querySelector('#setupCreate').checkVisibility() && !document.querySelector('#setupCreate').disabled", "pick a model in setup");
   await screenshot("ui-setup-model.png");
   const getKeys = () => evaluate("fetch('/api/v1/api-keys').then(r=>r.json()).then(b=>b.apiKeys.map(k=>({id:k.id, permission:k.preset.permission, model:k.preset.model})))");
@@ -1521,9 +1527,7 @@ try {
   await cdp.send("Page.reload");
   await waitForPageCondition("document.querySelector('#deskNext')?.checkVisibility() && document.querySelector('#deskKeyCount').textContent !== '—'", "returning user dashboard");
   assert.equal(await evaluate("document.documentElement.lang"), "zh-CN");
-  await clickVisible("#deskGuide");
-  await waitForPageCondition("!document.querySelector('#setupCodex').disabled", "Codex action in setup");
-  await clickVisible("#setupCodex");
+  await openCodexGuide();
   await waitForPageCondition("document.querySelector('#setupCreate').checkVisibility() && !document.querySelector('#setupCreate').disabled", "Codex sign-in in setup");
   assert.equal(await evaluate("document.querySelector('#setupModel').value"), "gpt-6.2-sol");
   await clickVisible("#setupBack");
