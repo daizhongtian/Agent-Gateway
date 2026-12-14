@@ -1,7 +1,7 @@
 {
   "name": "agent-gateway",
-  "version": "1.0.7",
-  "description": "Windows desktop control center and local HTTP API for the OpenAI Codex SDK",
+  "version": "4.0.1",
+  "description": "Windows desktop gateway and local model API for the Codex SDK and Claude Agent SDK",
   "author": {
     "name": "Agent Gateway Contributors",
     "url": "https://github.com/daizhongtian/Agent-Gateway"
@@ -24,12 +24,46 @@
     "dev": "electron . --dev",
     "server": "node src/server/standalone.js",
     "test": "node scripts/run-tests.mjs",
+    "test:coverage": "c8 node scripts/run-tests.mjs && node scripts/check-desktop-coverage.mjs",
+    "test:coverage:changed": "node scripts/check-changed-coverage.mjs",
+    "test:platform:backend": "node scripts/run-platform-backend-tests.mjs",
+    "test:platform:frontend": "npm --prefix platform/frontend run test:coverage",
+    "test:platform": "npm run test:platform:backend && npm run test:platform:frontend && npm --prefix platform/frontend run check && npm --prefix platform/frontend run build",
+    "test:e2e:platform": "npm --prefix platform/frontend run test:e2e",
+    "test:live:gateway": "node scripts/live-gateway-smoke.mjs",
+    "test:all": "npm run test:coverage && npm run test:platform && npm run test:coverage:changed",
     "test:visual": "node test/visual-smoke.mjs",
     "test:packaged": "node scripts/packaged-smoke.mjs",
+    "test:packaged:fresh": "node scripts/run-packaged-tests.mjs",
+    "security:contract": "node scripts/security/validate-api-permissions.mjs && node scripts/security/static-security-check.mjs",
+    "security:dependencies": "node scripts/security/run-npm-audit.mjs && npm --prefix platform/frontend audit --audit-level=high && node scripts/security/run-maven-audit.mjs",
+    "security:dast:quick": "node scripts/security/platform-dast.mjs --quick",
+    "security:dast": "node scripts/security/platform-dast.mjs",
+    "security:all": "npm run security:contract && npm run security:dependencies && npm run test:all && npm run security:dast",
+    "performance": "node performance-tests/run.mjs --suite local",
+    "performance:all": "node performance-tests/run.mjs --suite full",
+    "performance:smoke": "node performance-tests/run.mjs --profile smoke --no-platform --no-browser",
+    "performance:baseline": "node performance-tests/run.mjs --profile baseline",
+    "performance:baseline:update": "node performance-tests/run.mjs --profile baseline --write-baseline performance-tests/baselines/local.json",
+    "performance:regression": "node performance-tests/run.mjs --profile baseline --baseline performance-tests/baselines/local.json",
+    "performance:normal": "node performance-tests/run.mjs --profile normal",
+    "performance:spike": "node performance-tests/run.mjs --profile spike",
+    "performance:stress": "node performance-tests/run.mjs --profile stress",
+    "performance:soak": "node performance-tests/run.mjs --profile soak",
+    "performance:fault": "node performance-tests/run.mjs --profile fault",
+    "performance:desktop": "node performance-tests/desktop.mjs",
+    "performance:real-provider": "node performance-tests/real-provider-smoke.mjs",
+    "performance:fake-provider": "node performance-tests/fake-ai-provider.mjs",
+    "ci:install": "node scripts/install-locked-dependencies.mjs",
+    "ci:install:all": "node scripts/install-locked-dependencies.mjs --all",
+    "ci:prepush": "node scripts/prepush-v3.mjs",
     "check": "node scripts/check-syntax.mjs",
     "build:icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-icon.ps1",
     "generate:notices": "node scripts/generate-third-party-notices.mjs",
     "check:release": "node scripts/check-release.mjs",
+    "release:preflight": "npm run generate:notices && npm run check:release && npm run check",
+    "release:v3": "node scripts/publish-v3-release.mjs",
+    "release:v3:push": "node scripts/push-v3-release.mjs",
     "checksums": "node scripts/write-checksums.mjs",
     "dist": "npm run dist:all",
     "dist:portable": "npm run check:release && electron-builder --win portable --x64 --publish never",
@@ -37,7 +71,9 @@
     "dist:all": "npm run check:release && electron-builder --win portable nsis --x64 --publish never"
   },
   "dependencies": {
-    "@openai/codex-sdk": "0.144.4",
+    "@anthropic-ai/claude-agent-sdk": "0.3.331",
+    "@openai/codex-sdk": "0.172.0",
+    "electron-updater": "6.8.9",
     "express": "5.2.1",
     "fflate": "^0.8.3",
     "pdfjs-dist": "^5.4.624",
@@ -45,6 +81,7 @@
     "ws": "8.21.1"
   },
   "devDependencies": {
+    "c8": "^12.0.0",
     "electron": "43.1.1",
     "electron-builder": "26.15.3"
   },
@@ -54,6 +91,10 @@
   "build": {
     "appId": "com.daizhongtian.codexcontrolcenter",
     "productName": "Agent Gateway",
+    "electronLanguages": [
+      "en-US",
+      "zh-CN"
+    ],
     "copyright": "Copyright © 2026 Agent Gateway Contributors",
     "directories": {
       "buildResources": "build",
@@ -62,16 +103,24 @@
     "files": [
       "src/**/*",
       "public/**/*",
+      "!public/generated-i18n*.js",
       "package.json",
       "README.md",
       "LICENSE",
+      "LOCAL_TERMS.md",
+      "LOCAL_TERMS.zh-CN.md",
+      "PLATFORM_TERMS.md",
+      "PLATFORM_TERMS.zh-CN.md",
+      "PLATFORM_PRIVACY.md",
+      "PLATFORM_PRIVACY.zh-CN.md",
       "PRIVACY.md",
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
       "docs/openapi.yaml"
     ],
     "asarUnpack": [
-      "node_modules/@openai/codex-win32-*/**/*"
+      "node_modules/@openai/codex-win32-*/**/*",
+      "node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**/*"
     ],
     "extraResources": [
       {
@@ -90,6 +139,14 @@
     },
     "win": {
       "icon": "build/icon.ico",
+      "protocols": [
+        {
+          "name": "Agent Gateway",
+          "schemes": [
+            "agent-gateway"
+          ]
+        }
+      ],
       "target": [
         {
           "target": "nsis",
@@ -118,7 +175,6 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "uninstallDisplayName": "Agent Gateway",
-      "license": "LICENSE",
       "displayLanguageSelector": true,
       "multiLanguageInstaller": true,
       "installerLanguages": [

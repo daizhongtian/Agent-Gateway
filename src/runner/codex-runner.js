@@ -27,9 +27,10 @@ export class RunnerTimeoutError extends RunnerError {
   }
 }
 
-function workerEnvironment(source = process.env) {
+function workerEnvironment(source = process.env, provider = "codex") {
   const env = {};
   for (const [key, value] of Object.entries(source)) {
+    if (provider !== "codex" && /^(?:codex_|openai_)/i.test(key)) continue;
     if (value !== undefined && ENV_ALLOWLIST.test(key)) env[key] = value;
   }
   env.ELECTRON_RUN_AS_NODE = "1";
@@ -198,14 +199,16 @@ export class CodexRunner {
     this.killGraceMs = Number.isFinite(options.killGraceMs) ? options.killGraceMs : 8_000;
     this.forkImpl = options.forkImpl ?? fork;
     this.env = options.env ?? process.env;
+    this.providerEnvironment = options.providerEnvironment ?? (() => ({}));
     this.exposeDiagnostics = options.exposeDiagnostics === true;
     this.active = new Set();
   }
 
   run(task, options = {}) {
+    const provider = task.provider ?? "codex";
     const child = this.forkImpl(this.workerPath, [], {
       cwd: task.projectPath,
-      env: workerEnvironment(this.env),
+      env: { ...workerEnvironment(this.env, provider), ...this.providerEnvironment(provider) },
       execArgv: [],
       serialization: "json",
       silent: true,

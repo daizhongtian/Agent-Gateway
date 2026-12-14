@@ -1,18 +1,33 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, safeStorage, shell, Tray } from "electron";
+import electronUpdater from "electron-updater";
 import { randomBytes } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getCACertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
-import { detectCodexReadiness } from "./codex-readiness.js";
+import { readCodexProfile } from "./codex-models.js";
+import { detectCodexReadiness, findBundledCodexRuntime } from "./codex-readiness.js";
+import { createClaudeConnection } from "./claude-connection.js";
+import { connectCodingAgent } from "./coding-agent-connectors.js";
 import {
   checkLoopbackPort,
   desktopPortManagedByEnvironment,
   parseDesktopPort,
   resolveDesktopPort,
+  selectDesktopPort,
 } from "./desktop-port.js";
 import { createDiagnosticsReport } from "./diagnostics.js";
+import { DesktopUpdater, detectUpdateMode } from "./desktop-updater.js";
+import { createApiSharing } from "./api-sharing.js";
+import { checkOnlineHost } from "./online-host-checker.js";
+import { downloadPortableUpdate } from "./portable-update.js";
 import { checkForUpdates } from "./update-checker.js";
+import { PlatformClient, PlatformRequestError } from "./platform-client.js";
+import { normalizePlatformConnection, platformHostProbeProvider, PLATFORM_PROVIDER } from "./platform-connection.js";
+import { runPlatformBrowserAuthorization } from "./platform-browser-auth.js";
+import { RelayAgent } from "./relay-agent.js";
+import { protectProcessLoggingStreams } from "./process-stream-errors.js";
 import { waitForShutdown } from "./shutdown.js";
 import {
   DEFAULT_DESKTOP_PREFERENCES,
@@ -31,15 +46,25 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
 const LOOPBACK_HOST = "127.0.0.1";
+const APPLICATION_PROTOCOL = "agent-gateway";
 const DESKTOP_SESSION_COOKIE = "codex_desktop_session";
 const DEFAULT_WINDOW_SIZE = Object.freeze({ width: 1360, height: 880 });
 const SAFE_EXTERNAL_PROTOCOLS = new Set(["https:", "http:"]);
 const SDK_SMOKE_TEST = process.env.CODEX_DESKTOP_SDK_SMOKE_TEST === "1";
 const SMOKE_TEST = process.env.CODEX_DESKTOP_SMOKE_TEST === "1" || SDK_SMOKE_TEST;
 const TEST_USER_DATA = process.env.CODEX_DESKTOP_TEST_USER_DATA;
+const LEGACY_USER_DATA_DIRECTORY = "codex-control-center";
+const { autoUpdater } = electronUpdater;
 
+protectProcessLoggingStreams();
+
+app.setName("Agent Gateway");
 if (SMOKE_TEST && TEST_USER_DATA) {
   app.setPath("userData", path.resolve(TEST_USER_DATA));
+} else {
+  // Keep the established data location so existing installations retain keys,
+  // usage history, preferences, and online Host settings after the product rename.
+  app.setPath("userData", path.join(app.getPath("appData"), LEGACY_USER_DATA_DIRECTORY));
 }
 
 let mainWindow = null;
@@ -48,11 +73,30 @@ let trustedRendererOrigin = null;
 let pendingSecondInstance = false;
 let shutdownStarted = false;
 let readinessInFlight = null;
+let modelSyncInFlight = null;
 let latestReadiness = null;
+let codingAgentConnection = null;
+let codingAgentLoginAbort = null;
+let claudeConnection = null;
+let claudeStartupSync = null;
+let platformClient = null;
+let platformWork = Promise.resolve();
+let sharingWork = Promise.resolve();
+let platformBrowserLoginAction = null;
+const sharing = createApiSharing({
+  gateway: () => serverHandle,
+  platform: () => platformClient.status(),
+  suspendRelay: stopRelayInBackground,
+});
 let tray = null;
 let trayNoticeShown = false;
 let isQuitting = false;
 let desktopPreferences = DEFAULT_DESKTOP_PREFERENCES;
+let configuredDesktopPort = null;
+let desktopPortFallback = false;
+let desktopPortFallbackCode = null;
+let desktopUpdater = null;
+let automaticUpdateCheckTimer = null;
 
 function asError(error) {
   return error instanceof Error ? error : new Error(String(error));
@@ -67,10 +111,166 @@ function activeDesktopPort() {
   }
 }
 
+function platformCorsOrigins(baseUrl) {
+  const platformUrl = new URL(baseUrl);
+  const origins = new Set([platformUrl.origin]);
+  if (platformUrl.hostname === "localhost" || platformUrl.hostname === "127.0.0.1") {
+    const alias = new URL(platformUrl.origin);
+    alias.hostname = platformUrl.hostname === "localhost" ? "127.0.0.1" : "localhost";
+    origins.add(alias.origin);
+  }
+  return [...origins];
+}
+
+function platformFetch(url, options) {
+  return net.fetch(url, { ...options, credentials: "omit", bypassCustomProtocolHandlers: true });
+}
+
+function createPlatformClient(connection) {
+  // The Relay uses Node's WebSocket client. Include company roots trusted by Windows,
+  // just as the browser and the Electron HTTP client do.
+  const ca = [...new Set([...getCACertificates("default"), ...getCACertificates("system")])];
+  return new PlatformClient({
+    userDataPath: app.getPath("userData"),
+    secretProtector: {
+      encrypt: (secret) => safeStorage.encryptString(secret).toString("base64"),
+      decrypt: (payload) => safeStorage.decryptString(Buffer.from(payload, "base64")),
+    },
+    fetchImpl: platformFetch,
+    ...connection,
+    appVersion: app.getVersion(),
+    localPortProvider: activeDesktopPort,
+    relayAgent: new RelayAgent({
+      ca,
+      resolveGatewayKey: (token) => sharing.allowRelay() && serverHandle?.apiKeyStore.resolve(token),
+    }),
+  });
+}
+
+function runPlatformWork(action) {
+  const work = platformWork.then(() => {
+    if (isQuitting) throw new Error("Agent Gateway is closing.");
+    return action(platformClient);
+  });
+  platformWork = work.catch(() => {});
+  return work;
+}
+
+function runSharingWork(action) {
+  const work = sharingWork.then(() => {
+    if (isQuitting) throw new Error("Agent Gateway is closing.");
+    return action();
+  });
+  sharingWork = work.catch(() => {});
+  return work;
+}
+
+function platformFailure(status, error) {
+  return Object.freeze({
+    ok: false,
+    online: false,
+    apiReady: false,
+    checkedAt: new Date().toISOString(),
+    providerId: PLATFORM_PROVIDER.id,
+    providerLabel: PLATFORM_PROVIDER.label,
+    baseUrl: status?.host?.openAiBaseUrl ?? null,
+    latencyMs: 0,
+    requestId: null,
+    checks: Object.freeze([]),
+    error,
+  });
+}
+
+async function checkPlatformOnlineHost(status) {
+  if (!status.relayConnected) return platformFailure(status, {
+    code: "RELAY_UNREACHABLE",
+    message: "The desktop Relay connection is not ready.",
+  });
+  try {
+    const provider = platformHostProbeProvider(status);
+    if (provider) return await checkOnlineHost(provider, { fetchImpl: platformFetch });
+  } catch {
+    // The advertised endpoint comes from the selected platform.
+  }
+  return platformFailure(status, {
+    code: "PLATFORM_API_ADDRESS_INVALID",
+    message: "The platform did not return a valid HTTPS API address ending in /v1.",
+  });
+}
+
+async function stopPlatformSharing(client) {
+  const status = client.suspendSharing();
+  if (!status.host?.desiredOnline) return status;
+  try {
+    return await client.setOnline(false);
+  } catch {
+    return client.status();
+  }
+}
+
+function stopRelayInBackground() {
+  const current = platformClient;
+  const account = current.suspendSharing();
+  if (account.host?.desiredOnline) {
+    // The local tunnel is already closed. Server bookkeeping can wait for network access.
+    void runPlatformWork((client) => {
+      if (client === current && !client.status().sharingRequested) return stopPlatformSharing(client);
+    }).catch(() => {});
+  }
+  return { ...account, verification: null };
+}
+
+async function verifiedPlatformAccountStatus(client, { status, disableOnFailure = false } = {}) {
+  const account = status ?? await client.getStatus();
+  if (!account.online || account.error) return Object.freeze({ ...account, online: false, verification: null });
+  const verification = await checkPlatformOnlineHost(account);
+  if (!client.status().sharingRequested) return { ...client.status(), online: false, verification: null };
+  if (verification.ok) return Object.freeze({ ...account, verification });
+
+  const rolledBack = disableOnFailure || verification.error?.code === "ONLINE_HOST_AUTH_BYPASSED"
+    ? await stopPlatformSharing(client) : account;
+  return Object.freeze({
+    ...rolledBack,
+    online: false,
+    verification,
+    error: verification.error,
+  });
+}
+
+function platformError(error) {
+  return { code: error?.code || "PLATFORM_UNREACHABLE", message: asError(error).message };
+}
+
+async function configurePlatformConnection(current, input) {
+  let candidate = current;
+  try {
+    const connection = normalizePlatformConnection(input);
+    if (connection.baseUrl !== current.baseUrl) candidate = createPlatformClient(connection);
+    await candidate.checkServer();
+    desktopPreferences = saveDesktopPreferences(app.getPath("userData"), { ...desktopPreferences, platformConnection: connection });
+    const scopeChanged = candidate.scope !== connection.scope;
+    candidate.scope = connection.scope;
+    if (candidate !== current) {
+      await stopPlatformSharing(current);
+      current.close();
+      platformClient = candidate;
+      const origins = serverHandle?.config?.corsOrigins;
+      if (origins) origins.splice(0, origins.length, ...platformCorsOrigins(candidate.baseUrl));
+    }
+    return { ok: true, account: await verifiedPlatformAccountStatus(candidate, { disableOnFailure: scopeChanged }) };
+  } catch (error) {
+    if (candidate !== current && candidate !== platformClient) candidate.close();
+    return { ok: false, error: platformError(error) };
+  }
+}
+
 function desktopPreferencesForRenderer(extra = {}) {
   return Object.freeze({
     ...desktopPreferences,
     activePort: activeDesktopPort(),
+    configuredPort: configuredDesktopPort ?? desktopPreferences.port,
+    portFallback: desktopPortFallback,
+    portFallbackCode: desktopPortFallbackCode,
     portManagedByEnvironment: desktopPortManagedByEnvironment(),
     ...extra,
   });
@@ -150,16 +350,25 @@ function quitFromTray() {
   app.quit();
 }
 
+function uiText(english, chinese) {
+  return desktopPreferences.language === "zh" ? chinese : english;
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: uiText("Open Agent Gateway", "打开控制台"), click: focusMainWindow },
+    { type: "separator" },
+    { label: uiText("Quit", "退出程序"), click: quitFromTray },
+  ]));
+}
+
 function ensureTray() {
   if (tray) return true;
   try {
     tray = new Tray(trayIconPath());
     tray.setToolTip("Agent Gateway");
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "打开控制台 / Open", click: focusMainWindow },
-      { type: "separator" },
-      { label: "退出程序 / Quit", click: quitFromTray },
-    ]));
+    updateTrayMenu();
     tray.on("click", focusMainWindow);
     tray.on("double-click", focusMainWindow);
     return true;
@@ -174,8 +383,8 @@ function showTrayNotice() {
   if (!tray || trayNoticeShown || typeof tray.displayBalloon !== "function") return;
   trayNoticeShown = true;
   tray.displayBalloon({
-    title: "Agent Gateway 仍在运行",
-    content: "Host 与本地 API 保持在线；从托盘打开控制台或退出程序。",
+    title: uiText("Agent Gateway is still running", "Agent Gateway 仍在运行"),
+    content: uiText("The local API is still online. Use the tray icon to open Agent Gateway or quit.", "Host 与本地 API 保持在线；从托盘打开控制台或退出程序。"),
   });
 }
 
@@ -215,6 +424,71 @@ function checkCodexReadiness() {
   return readinessInFlight;
 }
 
+function checkCodexReadinessWithModels() {
+  if (modelSyncInFlight) return modelSyncInFlight;
+  const catalog = serverHandle?.modelCatalog;
+  modelSyncInFlight = (async () => {
+    const readiness = await checkCodexReadiness();
+    if (readiness.auth.status === "logged-out") catalog?.replace();
+    if (!readiness.ready || !catalog) return readiness;
+
+    try {
+      const runtime = findBundledCodexRuntime({ appPath: app.getAppPath() });
+      if (!runtime) throw new Error("The bundled Codex runtime is unavailable.");
+      const { email, models } = await readCodexProfile(runtime);
+      catalog.replace(models);
+      return { ...readiness, auth: { ...readiness.auth, email }, modelSync: "ready" };
+    } catch (error) {
+      console.warn("[codex-models]", error.message);
+      return { ...readiness, modelSync: "failed" };
+    }
+  })().finally(() => { modelSyncInFlight = null; });
+  return modelSyncInFlight;
+}
+
+function registerApplicationProtocol() {
+  if (process.platform !== "win32") return;
+  if (app.isPackaged) {
+    app.setAsDefaultProtocolClient(APPLICATION_PROTOCOL);
+    return;
+  }
+  const entry = process.argv[1] ? path.resolve(process.argv[1]) : app.getAppPath();
+  app.setAsDefaultProtocolClient(APPLICATION_PROTOCOL, process.execPath, [entry]);
+}
+
+function connectCodingAgentProvider(providerId) {
+  if (codingAgentConnection) return codingAgentConnection;
+  codingAgentLoginAbort = new AbortController();
+  codingAgentConnection = connectCodingAgent(providerId, {
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    platform: process.platform,
+    arch: process.arch,
+    environment: process.env,
+    openBrowser: (url) => shell.openExternal(url, { activate: true }),
+    signal: codingAgentLoginAbort.signal,
+  }).finally(() => {
+    codingAgentConnection = null;
+    codingAgentLoginAbort = null;
+  });
+  return codingAgentConnection;
+}
+
+async function syncClaudeModels(apiKey) {
+  const handle = serverHandle;
+  if (!handle || !claudeConnection) return { ok: false, configured: false, modelCount: 0 };
+  try {
+    const models = await claudeConnection.sync(apiKey);
+    handle.providerModels.get("claude").replace(models);
+    return { ok: true, ...claudeConnection.status() };
+  } catch (error) {
+    const message = error?.message?.startsWith("Claude") || error?.message?.startsWith("请")
+      ? error.message
+      : "无法同步 Claude 模型，请检查网络和 API Key。";
+    return { ok: false, ...claudeConnection.status(), message };
+  }
+}
+
 function dialogOwner() {
   return mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
 }
@@ -249,13 +523,73 @@ function dataFileSummary() {
   return summary;
 }
 
+function publishDesktopUpdateState(state) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("desktop:update-state", state);
+}
+
+function activeAgentTasks() {
+  const taskManager = serverHandle?.taskManager;
+  if (!taskManager || typeof taskManager.list !== "function") return [];
+  return taskManager.list({ limit: 200 }).filter((task) => ["queued", "running", "cancelling"].includes(task.status));
+}
+
+async function prepareForUpdateInstall() {
+  if (activeAgentTasks().length > 0) {
+    throw Object.assign(new Error("Active Agent tasks must finish before installing an update."), {
+      code: "UPDATE_TASKS_ACTIVE",
+    });
+  }
+
+  const handle = serverHandle;
+  isQuitting = true;
+  shutdownStarted = true;
+  serverHandle = null;
+  platformClient?.disconnectRelay();
+  try {
+    await stopEmbeddedServerWithTimeout(handle, { timeoutMs: 15_000, rejectOnTimeout: true });
+    destroyTray();
+  } catch (error) {
+    serverHandle = handle;
+    shutdownStarted = false;
+    isQuitting = false;
+    void runPlatformWork((client) => client.resumeOnlineHost()).catch(() => {});
+    throw error;
+  }
+}
+
+function createDesktopUpdater() {
+  const mode = detectUpdateMode({
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+    environment: process.env,
+  });
+  return new DesktopUpdater({
+    mode,
+    currentVersion: app.getVersion(),
+    updater: mode === "setup" ? autoUpdater : null,
+    checkRelease: () => checkForUpdates({ currentVersion: app.getVersion() }),
+    downloadPortable: (release, onProgress) => downloadPortableUpdate(release, {
+      destinationDirectory: app.getPath("downloads"),
+      onProgress,
+    }),
+    prepareInstall: prepareForUpdateInstall,
+    launchPortable: async (filePath) => {
+      app.relaunch({ execPath: filePath, args: [] });
+      app.quit();
+    },
+    onStateChange: publishDesktopUpdateState,
+    logger: console,
+  });
+}
+
 function registerIpcHandlers() {
   ipcMain.handle("desktop:pick-project", async (event) => {
     assertTrustedRenderer(event);
     const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const options = {
-      title: "选择 Codex 项目文件夹",
-      buttonLabel: "选择项目",
+      title: uiText("Select a Codex project folder", "选择 Codex 项目文件夹"),
+      buttonLabel: uiText("Select project", "选择项目"),
       properties: ["openDirectory", "createDirectory", "dontAddToRecent"],
     };
     const result = owner
@@ -272,6 +606,7 @@ function registerIpcHandlers() {
       arch: process.arch,
       appVersion: app.getVersion(),
       isPackaged: app.isPackaged,
+      updateMode: desktopUpdater?.getState().mode ?? "development",
     });
   });
 
@@ -283,6 +618,14 @@ function registerIpcHandlers() {
   ipcMain.handle("desktop:get-preferences", (event) => {
     assertTrustedRenderer(event);
     return desktopPreferencesForRenderer();
+  });
+
+  ipcMain.handle("desktop:set-interface-language", (event, language) => {
+    assertTrustedRenderer(event);
+    if (language !== "en" && language !== "zh") throw new Error("Unsupported interface language.");
+    if (desktopPreferences.language === language) return;
+    desktopPreferences = saveDesktopPreferences(app.getPath("userData"), { ...desktopPreferences, language });
+    updateTrayMenu();
   });
 
   ipcMain.handle("desktop:set-minimize-to-tray", (event, enabled) => {
@@ -310,16 +653,122 @@ function registerIpcHandlers() {
 
   ipcMain.handle("desktop:check-codex-readiness", (event) => {
     assertTrustedRenderer(event);
-    return checkCodexReadiness();
+    return checkCodexReadinessWithModels();
+  });
+
+  ipcMain.handle("desktop:get-claude-status", async (event) => {
+    assertTrustedRenderer(event);
+    return await claudeStartupSync ?? claudeConnection?.status() ?? { configured: false, modelCount: 0 };
+  });
+
+  ipcMain.handle("desktop:sync-claude-models", (event, apiKey) => {
+    assertTrustedRenderer(event);
+    return syncClaudeModels(apiKey);
+  });
+
+  ipcMain.handle("desktop:get-platform-account", async (event) => {
+    assertTrustedRenderer(event);
+    return runPlatformWork((client) => verifiedPlatformAccountStatus(client));
+  });
+
+  ipcMain.handle("desktop:configure-platform-connection", (event, settings) => {
+    assertTrustedRenderer(event);
+    return runPlatformWork((client) => configurePlatformConnection(client, settings));
+  });
+
+  ipcMain.handle("desktop:get-api-sharing", (event, inspect) => {
+    assertTrustedRenderer(event);
+    return runSharingWork(() => sharing.snapshot(inspect === true));
+  });
+
+  ipcMain.handle("desktop:start-lan-sharing", (event, address) => {
+    assertTrustedRenderer(event);
+    if (typeof address !== "string" || address.length > 15) throw new Error("Invalid LAN address.");
+    return runSharingWork(() => sharing.change("lan", address));
+  });
+
+  ipcMain.handle("desktop:start-tailscale-sharing", (event) => {
+    assertTrustedRenderer(event);
+    return runSharingWork(() => sharing.change("tailscale"));
+  });
+
+  ipcMain.handle("desktop:stop-api-sharing", (event) => {
+    assertTrustedRenderer(event);
+    return runSharingWork(() => sharing.change("local"));
+  });
+
+  ipcMain.handle("desktop:platform-browser-login", (event) => {
+    assertTrustedRenderer(event);
+    if (!platformBrowserLoginAction) {
+      platformBrowserLoginAction = runPlatformWork((client) => runPlatformBrowserAuthorization({
+        platformBaseUrl: client.baseUrl,
+        openExternal: (url) => shell.openExternal(url, { activate: true }),
+        exchangeAuthorization: (code, verifier) => client.exchangeDesktopAuthorization(code, verifier),
+      })).then((status) => {
+        focusMainWindow();
+        return status;
+      }).finally(() => {
+        platformBrowserLoginAction = null;
+      });
+    }
+    return platformBrowserLoginAction;
+  });
+
+  ipcMain.handle("desktop:platform-logout", (event) => {
+    assertTrustedRenderer(event);
+    return runPlatformWork((client) => client.logout());
+  });
+
+  ipcMain.handle("desktop:set-platform-host-enabled", async (event, enabled) => {
+    assertTrustedRenderer(event);
+    if (typeof enabled !== "boolean") throw new Error("Online Host state must be a boolean.");
+    return runSharingWork(() => runPlatformWork(async (client) => {
+      try {
+        if (enabled && serverHandle?.apiKeyStore.gatewayStatus().enabled !== true) {
+          throw new PlatformRequestError(503, "LOCAL_GATEWAY_DISABLED", "Enable the local Gateway before sharing.");
+        }
+        const status = await client.setOnline(enabled);
+        if (!enabled) return status;
+        if (!status.online) throw new PlatformRequestError(503, "RELAY_NOT_READY", "The Relay did not report this desktop online.");
+        const account = await verifiedPlatformAccountStatus(client, { status, disableOnFailure: true });
+        if (account.online && account.verification?.ok) await sharing.activateRelay();
+        return account;
+      } catch (error) {
+        const status = enabled ? await stopPlatformSharing(client) : client.status();
+        return { ...status, online: false, verification: null, error: platformError(error) };
+      }
+    }));
+  });
+
+  ipcMain.handle("desktop:connect-coding-agent", async (event, providerId) => {
+    assertTrustedRenderer(event);
+    let result;
+    try {
+      result = await connectCodingAgentProvider(providerId);
+    } catch (error) {
+      return { ok: false, code: error.code ?? "LOGIN_FAILED" };
+    }
+    await modelSyncInFlight;
+    await readinessInFlight;
+    serverHandle?.modelCatalog.replace();
+    const readiness = await checkCodexReadinessWithModels();
+    if (!readiness.ready) return { ok: false, code: "LOGIN_FAILED", readiness };
+    focusMainWindow();
+    return Object.freeze({ ...result, readiness });
+  });
+
+  ipcMain.handle("desktop:cancel-coding-agent-login", (event) => {
+    assertTrustedRenderer(event);
+    codingAgentLoginAbort?.abort();
   });
 
   ipcMain.handle("desktop:export-user-data", async (event, preferences) => {
     assertTrustedRenderer(event);
     const date = new Date().toISOString().slice(0, 10);
     const result = await showSaveDialog({
-      title: "导出 Agent Gateway 备份 / Export backup",
+      title: uiText("Export Agent Gateway backup", "导出 Agent Gateway 备份"),
       defaultPath: path.join(app.getPath("documents"), `Agent-Gateway-backup-${date}.json`),
-      filters: [{ name: "Agent Gateway backup", extensions: ["json"] }],
+      filters: [{ name: uiText("Agent Gateway backup", "Agent Gateway 备份"), extensions: ["json"] }],
       properties: ["createDirectory", "showOverwriteConfirmation"],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
@@ -335,8 +784,8 @@ function registerIpcHandlers() {
   ipcMain.handle("desktop:import-user-data", async (event) => {
     assertTrustedRenderer(event);
     const selected = await showOpenDialog({
-      title: "恢复 Agent Gateway 备份 / Restore backup",
-      filters: [{ name: "Agent Gateway backup", extensions: ["json"] }],
+      title: uiText("Restore Agent Gateway backup", "恢复 Agent Gateway 备份"),
+      filters: [{ name: uiText("Agent Gateway backup", "Agent Gateway 备份"), extensions: ["json"] }],
       properties: ["openFile", "dontAddToRecent"],
     });
     const filePath = selected.canceled ? null : selected.filePaths[0];
@@ -344,10 +793,13 @@ function registerIpcHandlers() {
     const snapshot = readBackupFile(filePath);
     const confirmation = await showMessageBox({
       type: "warning",
-      title: "恢复备份 / Restore backup",
-      message: "恢复后应用将自动重启。当前 API Key 与用量数据会先保存为回滚副本。",
-      detail: `Backup version: ${snapshot.appVersion}\nCreated: ${snapshot.createdAt}\n\nEncrypted API keys may only be readable by the compatible Windows user profile that created them.`,
-      buttons: ["恢复并重启", "取消"],
+      title: uiText("Restore backup", "恢复备份"),
+      message: uiText("The app will save a copy of your current API keys and usage data before restoring the backup. It will then restart.", "恢复后应用将自动重启。当前 API Key 与用量数据会先保存为回滚副本。"),
+      detail: uiText(
+        `Backup version: ${snapshot.appVersion}\nCreated: ${snapshot.createdAt}\n\nEncrypted API keys may only be readable by the compatible Windows user profile that created them.`,
+        `备份版本 ${snapshot.appVersion}\n创建时间 ${snapshot.createdAt}\n\n加密的 API Key 可能只能由创建备份时的 Windows 用户读取。`,
+      ),
+      buttons: [uiText("Restore and restart", "恢复并重启"), uiText("Cancel", "取消")],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -387,7 +839,7 @@ function registerIpcHandlers() {
     assertTrustedRenderer(event);
     const date = new Date().toISOString().replace(/[:.]/g, "-");
     const result = await showSaveDialog({
-      title: "导出诊断报告 / Export diagnostics",
+      title: uiText("Export diagnostics", "导出诊断报告"),
       defaultPath: path.join(app.getPath("documents"), `Agent-Gateway-diagnostics-${date}.json`),
       filters: [{ name: "JSON", extensions: ["json"] }],
       properties: ["createDirectory", "showOverwriteConfirmation"],
@@ -411,9 +863,54 @@ function registerIpcHandlers() {
     return { canceled: false, fileName: path.basename(result.filePath), generatedAt: report.generatedAt };
   });
 
-  ipcMain.handle("desktop:check-for-updates", async (event) => {
+  ipcMain.handle("desktop:get-update-state", (event) => {
     assertTrustedRenderer(event);
-    return checkForUpdates({ currentVersion: app.getVersion() });
+    return desktopUpdater.getState();
+  });
+
+  ipcMain.handle("desktop:check-for-updates", (event) => {
+    assertTrustedRenderer(event);
+    return desktopUpdater.check();
+  });
+
+  ipcMain.handle("desktop:download-update", (event) => {
+    assertTrustedRenderer(event);
+    return desktopUpdater.download();
+  });
+
+  ipcMain.handle("desktop:install-update", (event) => {
+    assertTrustedRenderer(event);
+    return desktopUpdater.install();
+  });
+
+  ipcMain.handle("desktop:check-online-host", async (event, providerId) => {
+    assertTrustedRenderer(event);
+    const port = activeDesktopPort();
+    if (!port) {
+      return {
+        ok: false,
+        online: false,
+        apiReady: false,
+        checkedAt: new Date().toISOString(),
+        providerId: String(providerId ?? ""),
+        providerLabel: null,
+        baseUrl: null,
+        latencyMs: 0,
+        requestId: null,
+        checks: [],
+        error: { code: "DESKTOP_SERVER_OFFLINE", message: "本地 API 尚未启动，无法检查公网 Host。" },
+      };
+    }
+    if (providerId === PLATFORM_PROVIDER.id) {
+      return runPlatformWork(async (client) => {
+        const account = await verifiedPlatformAccountStatus(client);
+        return account.verification ?? platformFailure(account, account.error ?? {
+          code: "ONLINE_HOST_INACTIVE",
+          message: account.signedIn ? "Online Host is not enabled." : "Sign in to enable Online Host.",
+        });
+      });
+    }
+    return { ok: false, online: false, error: { code: "ONLINE_HOST_PROVIDER_UNKNOWN" } };
   });
 }
 
@@ -423,10 +920,24 @@ async function startEmbeddedServer() {
     throw new Error("src/server/app.js 必须导出 startServer(options) 函数。");
   }
 
-  const port = resolveDesktopPort({ environment: process.env, preferences: desktopPreferences });
+  const configuredPort = resolveDesktopPort({ environment: process.env, preferences: desktopPreferences });
+  const fallbackAllowed = !desktopPortManagedByEnvironment(process.env);
+  const portSelection = await selectDesktopPort(configuredPort, {
+    host: LOOPBACK_HOST,
+    allowFallback: fallbackAllowed,
+  });
+  let port = portSelection.port;
+  configuredDesktopPort = portSelection.requestedPort;
+  desktopPortFallback = portSelection.fallback;
+  desktopPortFallbackCode = portSelection.code;
+  if (portSelection.fallback) {
+    console.warn(
+      `[electron] 固定 API 端口 ${portSelection.requestedPort} 已被占用，改用临时端口启动，以继续提供 Online Host。`,
+    );
+  }
   const desktopSessionToken = randomBytes(32).toString("base64url");
   if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error("Windows 安全存储不可用，无法安全保存可查看的 API Key。");
+    throw new Error(uiText("Windows secure storage is unavailable. The app cannot securely save API keys.", "Windows 安全存储不可用，无法安全保存可查看的 API Key。"));
   }
   const apiKeySecretProtector = Object.freeze({
     name: "electron-safe-storage",
@@ -439,24 +950,48 @@ async function startEmbeddedServer() {
   });
   const protectorProbe = `ccc_live_${randomBytes(32).toString("base64url")}`;
   if (apiKeySecretProtector.decrypt(apiKeySecretProtector.encrypt(protectorProbe)) !== protectorProbe) {
-    throw new Error("Windows 安全存储自检失败，无法安全恢复 API Key。");
+    throw new Error(uiText("Windows secure storage failed its self-test. The app cannot safely recover API keys.", "Windows 安全存储自检失败，无法安全恢复 API Key。"));
   }
+  const startServer = (listenPort) => serverModule.startServer({
+    host: LOOPBACK_HOST,
+    port: listenPort,
+    mode: "desktop",
+    apiKeyStorePath: path.join(app.getPath("userData"), "gateway-api-keys.json"),
+    usageStorePath: path.join(app.getPath("userData"), "usage-stats.json"),
+    apiKeySecretProtector,
+    getClaudeApiKey: () => claudeConnection?.getApiKey(),
+    claudeConfigDir: path.join(app.getPath("userData"), "claude-runtime"),
+    desktopSessionToken,
+    corsOrigins: platformCorsOrigins(platformClient.baseUrl),
+    onDesktopOpen: focusMainWindow,
+    onDesktopStatus: async () => {
+      const readiness = latestReadiness ?? await checkCodexReadiness();
+      return Object.freeze({
+        codingAgent: Object.freeze({
+          id: "chatgpt-codex",
+          label: "ChatGPT / Codex",
+          status: readiness.overall,
+          ready: readiness.ready === true,
+          checkedAt: readiness.checkedAt,
+        }),
+      });
+    },
+  });
   let handle;
   try {
-    handle = await serverModule.startServer({
-      host: LOOPBACK_HOST,
-      port,
-      mode: "desktop",
-      apiKeyStorePath: path.join(app.getPath("userData"), "gateway-api-keys.json"),
-      usageStorePath: path.join(app.getPath("userData"), "usage-stats.json"),
-      apiKeySecretProtector,
-      desktopSessionToken,
-    });
+    handle = await startServer(port);
   } catch (error) {
-    if (port !== 0 && ["EADDRINUSE", "EACCES"].includes(error?.code)) {
+    if (port !== 0 && fallbackAllowed && ["EADDRINUSE", "EACCES"].includes(error?.code)) {
+      desktopPortFallback = true;
+      desktopPortFallbackCode = error.code;
+      port = 0;
+      console.warn(
+        `[electron] 固定 API 端口 ${configuredPort} 在启动时被占用，改用临时端口启动，以继续提供 Online Host。`,
+      );
+      handle = await startServer(port);
+    } else if (port !== 0 && ["EADDRINUSE", "EACCES"].includes(error?.code)) {
       throw new Error(`固定 API 端口 ${port} 无法使用。请关闭占用该端口的程序，或通过 CODEX_DESKTOP_PORT 临时指定其他端口。`, { cause: error });
-    }
-    throw error;
+    } else throw error;
   }
 
   try {
@@ -486,6 +1021,7 @@ async function startEmbeddedServer() {
 
 async function stopEmbeddedServer(handle) {
   if (!handle) return;
+  await sharing.stopPrivate();
 
   if (typeof handle.close === "function") {
     await handle.close();
@@ -568,7 +1104,7 @@ async function createMainWindow(applicationUrl, desktopSessionToken) {
   window.webContents.on("render-process-gone", (_event, details) => {
     console.error("[electron] 渲染进程异常退出", details);
     if (!shutdownStarted) {
-      dialog.showErrorBox("Codex 界面异常", "渲染进程已退出，请重新启动应用。");
+      dialog.showErrorBox(uiText("Agent Gateway window closed unexpectedly", "Agent Gateway 界面异常"), uiText("Please restart Agent Gateway.", "渲染进程已退出，请重新启动应用。"));
     }
   });
 
@@ -604,9 +1140,13 @@ async function createMainWindow(applicationUrl, desktopSessionToken) {
   await window.loadURL(applicationUrl);
   if (SMOKE_TEST) {
     console.info(`[electron-smoke] renderer ready: ${applicationUrl}`);
+    const requestedDelay = Number(process.env.CODEX_DESKTOP_SMOKE_DURATION_MS ?? 250);
+    const closeDelay = Number.isFinite(requestedDelay)
+      ? Math.min(Math.max(Math.trunc(requestedDelay), 250), 24 * 60 * 60 * 1_000)
+      : 250;
     setTimeout(() => {
       if (!window.isDestroyed()) window.close();
-    }, 250).unref?.();
+    }, closeDelay).unref?.();
   } else if (!window.isVisible()) {
     window.show();
   }
@@ -620,6 +1160,7 @@ async function createMainWindow(applicationUrl, desktopSessionToken) {
 }
 
 async function bootstrap() {
+  if (!SMOKE_TEST) registerApplicationProtocol();
   desktopPreferences = loadDesktopPreferences(app.getPath("userData"));
   if (desktopPreferences.minimizeToTray && !ensureTray()) {
     desktopPreferences = saveDesktopPreferences(app.getPath("userData"), { ...desktopPreferences, minimizeToTray: false });
@@ -633,9 +1174,25 @@ async function bootstrap() {
     userDataPath: app.getPath("userData"),
     appVersion: app.getVersion(),
   });
+  platformClient = createPlatformClient(desktopPreferences.platformConnection);
+  claudeConnection = createClaudeConnection({
+    filePath: path.join(app.getPath("userData"), "claude-connection.json"),
+    secretProtector: platformClient.secretProtector,
+  });
+  desktopUpdater = createDesktopUpdater();
   registerIpcHandlers();
   serverHandle = await startEmbeddedServer();
+  if (!SMOKE_TEST) claudeStartupSync = syncClaudeModels().finally(() => { claudeStartupSync = null; });
   console.info(`[electron] 本地服务已启动：${serverHandle.url}`);
+  void runPlatformWork((client) => client.resumeOnlineHost())
+    .then((status) => {
+      if (status?.host?.desiredOnline && status?.error) {
+        console.warn("[electron] Online Host Relay 暂未恢复", status.error.code);
+      }
+    })
+    .catch((error) => console.warn("[electron] 无法恢复 Online Host Relay", error?.code || error?.name));
+  if (!SMOKE_TEST) void runSharingWork(() => sharing.inspectLegacy())
+    .catch((error) => console.warn("[electron] Could not inspect legacy sharing", error?.code));
   if (SDK_SMOKE_TEST) {
     const readiness = await checkCodexReadiness();
     if (readiness.runtime?.status !== "available") {
@@ -667,6 +1224,12 @@ async function bootstrap() {
     console.info("[electron-smoke] packaged Codex SDK resolved successfully");
   }
   await createMainWindow(serverHandle.url, serverHandle.desktopSessionToken);
+  if (!SMOKE_TEST && app.isPackaged) {
+    automaticUpdateCheckTimer = setTimeout(() => {
+      void desktopUpdater.check().catch((error) => console.warn("[updater] automatic update check failed", error));
+    }, 10_000);
+    automaticUpdateCheckTimer.unref?.();
+  }
 }
 
 async function reportStartupFailure(cause) {
@@ -682,8 +1245,8 @@ async function reportStartupFailure(cause) {
   }
 
   dialog.showErrorBox(
-    "Agent Gateway 启动失败",
-    `${error.message}\n\n请确认依赖已安装、Codex 已登录，并检查终端日志。`,
+    uiText("Agent Gateway could not start", "Agent Gateway 启动失败"),
+    error.message + "\n\n" + uiText("Check the application logs for details.", "请查看应用日志了解详情。"),
   );
   app.exit(1);
 }
@@ -693,6 +1256,9 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   app.quit();
 } else {
+  // Installer-registered agent-gateway:// links start a second process when
+  // the app is already running. The existing single-instance guard turns that
+  // launch into a safe focus request for the primary window.
   app.on("second-instance", focusMainWindow);
 
   app.on("activate", () => {
@@ -713,10 +1279,12 @@ if (!hasSingleInstanceLock) {
 
   app.on("before-quit", (event) => {
     isQuitting = true;
+    codingAgentLoginAbort?.abort();
     if (shutdownStarted || !serverHandle) return;
 
     event.preventDefault();
     shutdownStarted = true;
+    platformClient?.disconnectRelay();
     const handle = serverHandle;
     serverHandle = null;
     void stopEmbeddedServerWithTimeout(handle)
@@ -724,7 +1292,11 @@ if (!hasSingleInstanceLock) {
       .finally(() => app.quit());
   });
 
-  app.on("will-quit", destroyTray);
+  app.on("will-quit", () => {
+    if (automaticUpdateCheckTimer) clearTimeout(automaticUpdateCheckTimer);
+    automaticUpdateCheckTimer = null;
+    destroyTray();
+  });
 
   void app.whenReady().then(bootstrap).catch(reportStartupFailure);
 }

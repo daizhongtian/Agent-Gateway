@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const releaseDirectory = path.join(projectRoot, "release");
+const releaseDirectory = path.resolve(process.env.CODEX_PACKAGED_SMOKE_RELEASE_DIR ?? path.join(projectRoot, "release"));
 const names = (await readdir(releaseDirectory))
   .filter((name) => name.toLowerCase().endsWith(".exe"))
   .sort((a, b) => a.localeCompare(b, "en"));

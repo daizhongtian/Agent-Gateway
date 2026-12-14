@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Agent Gateway Platform API
   version: 0.1.0
-  description: Account, device enrollment, and public Host allocation control plane. Relay transport is not enabled in this phase.
+  description: Account, desktop enrollment, Host allocation, and localhost V3 proxy control plane. The production outbound Relay transport is a later deployment phase.
 servers:
   - url: http://localhost:8088/api/v1
     description: Local Compose stack
@@ -13,6 +13,7 @@ tags:
   - name: Devices
   - name: Hosts
   - name: Desktop enrollment
+  - name: Administration
 paths:
   /health:
     get:
@@ -91,6 +92,44 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AuthResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/desktop/authorize:
+    post:
+      tags: [Authentication]
+      security: [{ accountSession: [] }]
+      operationId: authorizeDesktop
+      description: Issues a five-minute, single-use authorization code after browser sign-in. Browser cookie authentication and CSRF protection are required.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DesktopAuthorizeRequest' }
+      responses:
+        '201':
+          description: One-time desktop authorization code
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DesktopAuthorizeResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/CsrfRejected' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/desktop/exchange:
+    post:
+      tags: [Authentication]
+      operationId: exchangeDesktopAuthorization
+      description: Exchanges the single-use code and matching PKCE verifier for a desktop session. No account password is sent to the desktop app.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DesktopExchangeRequest' }
+      responses:
+        '200':
+          description: Desktop access and refresh tokens
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /auth/session:
     get:
       tags: [Authentication]
@@ -231,6 +270,27 @@ paths:
               schema: { $ref: '#/components/schemas/DesktopPairResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/RateLimited' }
+  /desktop/tunnel-token:
+    post:
+      tags: [Desktop enrollment]
+      security: [{ accountSession: [] }]
+      operationId: issueTunnelToken
+      description: Issues a five-minute, single-use Relay admission token after validating account ownership and the paired device secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TunnelTokenRequest' }
+      responses:
+        '200':
+          description: Single-use token and credential-free WSS endpoint
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TunnelTokenResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: Host is disabled or not requesting an online connection }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: Relay is not configured }
   /hosts:
     get:
       tags: [Hosts]
@@ -260,7 +320,7 @@ paths:
                 displayName: { type: string, minLength: 2, maxLength: 80 }
       responses:
         '201':
-          description: Stable Host address allocated in offline state
+          description: Stable Host address allocated; initially offline unless the localhost proxy is enabled
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicHost' }
@@ -283,7 +343,7 @@ paths:
                 desiredOnline: { type: boolean }
       responses:
         '200':
-          description: Updated Host intent; presence remains Relay-owned
+          description: Updated Host intent; localhost proxy state is immediate while production presence remains Relay-owned
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicHost' }
@@ -296,7 +356,7 @@ paths:
         - $ref: '#/components/parameters/HostId'
       responses:
         '200':
-          description: Host enabled but still offline until Relay presence
+          description: Host enabled; localhost preview may become online immediately, while production requires Relay presence
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicHost' }
@@ -313,6 +373,103 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicHost' }
+  /admin/overview:
+    get:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminOverview
+      description: Administrator-only aggregate platform health counts. No credentials or request content are returned.
+      responses:
+        '200': { description: Aggregate user, device, Host, and audit counts }
+        '403': { description: The authenticated account is not an administrator }
+  /admin/users:
+    get:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminListUsers
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        '200': { description: Page of non-secret account metadata }
+  /admin/users/{userId}/disable:
+    post:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminDisableUser
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminActionRequest' }
+      responses:
+        '200': { description: Account disabled; sessions, devices, and Hosts are revoked }
+        '409': { description: Self-disable or last-administrator protection rejected the action }
+  /admin/users/{userId}/enable:
+    post:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminEnableUser
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminActionRequest' }
+      responses:
+        '200': { description: Account enabled; previously revoked sessions and devices remain revoked }
+  /admin/devices:
+    get:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminListDevices
+      responses:
+        '200': { description: Page of non-secret device metadata }
+  /admin/devices/{deviceId}/revoke:
+    post:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminRevokeDevice
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminActionRequest' }
+      responses:
+        '200': { description: Device permanently revoked and associated Hosts disabled }
+  /admin/hosts:
+    get:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminListHosts
+      responses:
+        '200': { description: Page of non-secret Host metadata }
+  /admin/hosts/{hostId}/disable:
+    post:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminDisableHost
+      parameters:
+        - $ref: '#/components/parameters/HostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminActionRequest' }
+      responses:
+        '200': { description: Host disabled }
+  /admin/audit-events:
+    get:
+      tags: [Administration]
+      security: [{ accountSession: [] }]
+      operationId: adminListAuditEvents
+      responses:
+        '200': { description: Page of administrator actions with Request IDs and optional reasons }
 components:
   securitySchemes:
     accountSession:
@@ -355,27 +512,54 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    AdminActionRequest:
+      type: object
+      properties:
+        reason: { type: string, maxLength: 500 }
     RegisterRequest:
       type: object
-      required: [email, password, displayName]
+      required: [username, password, termsAccepted, termsVersion]
       properties:
-        email: { type: string, format: email, maxLength: 320 }
+        username: { type: string, minLength: 3, maxLength: 32, pattern: '^[\p{L}\p{N}](?:[\p{L}\p{N}._-]{1,30}[\p{L}\p{N}])?$' }
+        email: { type: string, format: email, maxLength: 320, description: Optional recovery email }
         password: { type: string, format: password, minLength: 12, maxLength: 72 }
-        displayName: { type: string, minLength: 2, maxLength: 80 }
+        displayName: { type: string, maxLength: 80, description: Optional; defaults to the username }
         clientType: { type: string, enum: [browser, desktop], default: browser }
+        termsAccepted: { type: boolean, enum: [true], description: Must be an affirmative acceptance }
+        termsVersion: { type: string, maxLength: 40, description: Must match the current version advertised by /config }
     LoginRequest:
       type: object
-      required: [email, password]
+      required: [username, password, termsAccepted, termsVersion]
       properties:
-        email: { type: string, format: email }
+        username: { type: string, minLength: 3, maxLength: 32 }
         password: { type: string, format: password }
         clientType: { type: string, enum: [browser, desktop], default: browser }
+        termsAccepted: { type: boolean, enum: [true], description: Must be an affirmative acceptance }
+        termsVersion: { type: string, maxLength: 40, description: Must match the current version advertised by /config }
+    DesktopAuthorizeRequest:
+      type: object
+      required: [codeChallenge]
+      properties:
+        codeChallenge: { type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]{43}$' }
+    DesktopAuthorizeResponse:
+      type: object
+      required: [code, expiresAt]
+      properties:
+        code: { type: string, description: Single-use opaque code; never place account tokens in the callback URL }
+        expiresAt: { type: string, format: date-time }
+    DesktopExchangeRequest:
+      type: object
+      required: [code, codeVerifier]
+      properties:
+        code: { type: string, maxLength: 256 }
+        codeVerifier: { type: string, minLength: 43, maxLength: 128, pattern: '^[A-Za-z0-9._~-]{43,128}$' }
     User:
       type: object
-      required: [id, email, displayName, status, emailVerified, createdAt]
+      required: [id, username, displayName, status, emailVerified, createdAt]
       properties:
         id: { type: string, format: uuid }
-        email: { type: string, format: email }
+        username: { type: string }
+        email: { type: [string, 'null'], format: email, description: Optional recovery email }
         displayName: { type: string }
         status: { type: string, enum: [active, pending, disabled] }
         emailVerified: { type: boolean }
@@ -434,6 +618,23 @@ components:
               id: { type: string, format: uuid }
               name: { type: string }
               openAiBaseUrl: { type: string, format: uri }
+    TunnelTokenRequest:
+      type: object
+      required: [deviceId, hostId, deviceSecret]
+      properties:
+        deviceId: { type: string, format: uuid }
+        hostId: { type: string, format: uuid }
+        deviceSecret: { type: string, minLength: 20, maxLength: 256, writeOnly: true }
+    TunnelTokenResponse:
+      type: object
+      required: [token, relayUrl, expiresAt, protocolVersion, hostId, slug]
+      properties:
+        token: { type: string, writeOnly: true, description: Single-use ccc_tunnel_ credential }
+        relayUrl: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+        protocolVersion: { type: integer, minimum: 1 }
+        hostId: { type: string, format: uuid }
+        slug: { type: string }
     PublicHost:
       type: object
       required: [id, deviceId, displayName, slug, openAiBaseUrl, status, desiredOnline, relayReady, protocolVersion, createdAt]
@@ -452,13 +653,18 @@ components:
         createdAt: { type: string, format: date-time }
     PlatformConfig:
       type: object
-      required: [platformVersion, publicHostDomain, relayUrl, relayEnabled, relayProtocolVersion, allowedPublicRoutes]
+      required: [platformVersion, publicHostDomain, relayUrl, relayEnabled, localProxyEnabled, relayProtocolVersion, termsVersion, privacyVersion, termsPath, privacyPath, allowedPublicRoutes]
       properties:
         platformVersion: { type: string }
         publicHostDomain: { type: string }
         relayUrl: { type: string, format: uri }
         relayEnabled: { type: boolean }
+        localProxyEnabled: { type: boolean }
         relayProtocolVersion: { type: integer }
+        termsVersion: { type: string }
+        privacyVersion: { type: string }
+        termsPath: { type: string, example: /legal/platform-terms }
+        privacyPath: { type: string, example: /legal/platform-privacy }
         allowedPublicRoutes: { type: array, items: { type: string } }
     Error:
       type: object

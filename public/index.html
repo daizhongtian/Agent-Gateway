@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="en-US" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,7 +7,12 @@
   <meta name="theme-color" content="#0c0d10">
   <title>Agent Gateway</title>
   <script src="/theme-init.js"></script>
+  <link rel="stylesheet" href="/styles/base.css">
+  <link rel="stylesheet" href="/styles/gateway.css">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles/appearance.css">
+  <link rel="stylesheet" href="/styles/platform.css">
+  <link rel="stylesheet" href="/desktop-workspace.css">
 </head>
 <body>
   <div class="ambient ambient-one" aria-hidden="true"></div>
@@ -20,12 +25,22 @@
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32" fill="none"><path d="M16 3.5 26.8 9.7v12.6L16 28.5 5.2 22.3V9.7L16 3.5Z"/><path d="m10.2 13 5.8-3.3 5.8 3.3v6L16 22.3 10.2 19v-6Z"/></svg>
           </span>
-          <span><strong>Codex</strong><small>Control Center</small></span>
+          <span><strong>Coding Agent</strong><small>Gateway</small></span>
         </a>
         <button class="icon-button sidebar-close" id="sidebarClose" type="button" aria-label="关闭任务历史">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
         </button>
       </div>
+
+      <nav class="desk-nav desktop-only" aria-label="工作区">
+        <button type="button" data-desk-view="home" aria-current="page"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="12" y="3" width="5" height="6" rx="1.5"/><rect x="3" y="12" width="6" height="5" rx="1.5"/><rect x="12" y="12" width="5" height="5" rx="1.5"/></svg><span>首页</span></button>
+        <button type="button" data-desk-view="connections"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 13 6-6m-5.5 3L5 12.5a2.8 2.8 0 0 0 4 4l2.5-2.5m1-4 2.5-2.5a2.8 2.8 0 0 0-4-4L8.5 6"/></svg><span>模型连接</span></button>
+        <button type="button" data-desk-view="quick"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 2 3 12h6l-1 6 9-11h-7z"/></svg><span>快速接入</span></button>
+        <button type="button" data-desk-view="keys"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6.5" cy="9" r="3.5"/><path d="M10 9h7v3m-3-3v2"/></svg><span>调用密钥</span></button>
+        <button type="button" id="deskShareNav" data-desk-view="share" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="10" r="2"/><circle cx="15" cy="4.5" r="2"/><circle cx="15" cy="15.5" r="2"/><path d="m6.8 9 6.4-3.5m-6.4 5.5 6.4 3.5"/></svg><span>共享 API</span></button>
+        <button type="button" data-desk-view="usage"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v14h14M6 12l3-4 3 2 4-6"/></svg><span>用量统计</span></button>
+        <button type="button" data-desk-view="bench"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="m6 8 2 2-2 2m4 0h3"/></svg><span>任务调试</span></button>
+      </nav>
 
       <div class="history-heading">
         <span>最近调用</span>
@@ -40,21 +55,11 @@
       </div>
 
       <div class="sidebar-footer">
-        <button class="new-task-button test-bench-sidebar-button" id="newTaskButton" type="button">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3.5h6M8.2 3.5v4L4.8 14a1.7 1.7 0 0 0 1.5 2.5h7.4a1.7 1.7 0 0 0 1.5-2.5l-3.4-6.5v-4M6.8 12.5h6.4"/></svg>
-          <span><strong>API 测试台</strong><small>辅助诊断工具</small></span>
-          <kbd>Ctrl T</kbd>
-        </button>
-        <div class="api-card">
-          <span class="api-icon" aria-hidden="true">
-            <svg viewBox="0 0 20 20"><path d="M7.5 5.5 3 10l4.5 4.5M12.5 5.5 17 10l-4.5 4.5"/></svg>
-          </span>
-          <span><strong>本地 API</strong><small id="apiAddress">127.0.0.1</small></span>
-          <span class="connection-dot" id="sidebarConnectionDot" aria-hidden="true"></span>
-        </div>
-        <button class="settings-button" type="button" id="apiDocsButton">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.8v2M10 15.2v2M2.8 10h2M15.2 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4"/><circle cx="10" cy="10" r="3.1"/></svg>
-          API Key 与用量
+        <button type="button" class="desk-link desktop-only" id="deskGuide">设置向导</button>
+        <button class="platform-account-card signed-out" id="platformAccountButton" type="button" aria-haspopup="dialog" aria-controls="platformAccountDialog">
+          <span class="platform-account-avatar" id="platformAccountAvatar" aria-hidden="true">?</span>
+          <span><strong id="platformAccountName">未登录</strong><small id="platformAccountEmail">登录平台以启用 Online Host</small></span>
+          <span class="platform-account-dot" id="platformAccountDot" aria-hidden="true"></span>
         </button>
       </div>
     </aside>
@@ -77,14 +82,276 @@
           <button class="avatar-button" type="button" aria-label="本地用户" title="本地用户">
             <span>本地</span>
           </button>
-          <button class="language-switch" id="languageSwitch" type="button" data-i18n-ignore aria-label="切换为英文" title="切换为英文">
+          <label class="language-switch" id="languageSwitch" data-i18n-ignore title="选择语言">
             <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2 2 3 4.3 3 7s-1 5-3 7c-2-2-3-4.3-3-7s1-5 3-7Z"/></svg>
-            <span id="languageSwitchLabel">EN</span>
-          </button>
+            <select id="languageSelect" aria-label="Choose language">
+              <option value="en">English</option>
+              <option value="zh">简体中文</option>
+            </select>
+          </label>
         </div>
       </header>
 
       <div class="workspace">
+        <section class="desk-home desktop-only" data-desk-page="home" aria-label="网关总览">
+          <section id="deskSetup" class="setup-card" aria-labelledby="setupHeading" hidden>
+            <header class="setup-top">
+              <ol class="setup-steps" aria-label="设置进度">
+                <li><b>1</b><span>连接 AI</span></li>
+                <li><b>2</b><span>选择模型</span></li>
+                <li><b>3</b><span>开始使用</span></li>
+              </ol>
+              <button type="button" class="desk-link" id="setupSkip">查看首页</button>
+            </header>
+            <div class="setup-body">
+              <h2 id="setupHeading" tabindex="-1">欢迎使用 Agent Gateway</h2>
+              <p id="setupHint">先连接一个 AI 服务。以后可以随时添加另一个。</p>
+              <div id="setupConnect">
+                <div class="setup-options">
+                  <button type="button" class="setup-option" id="setupCodex">
+                    <span class="desk-mark codex" aria-hidden="true">›_</span>
+                    <span><b>Codex</b><small>使用 ChatGPT 账号登录</small></span><i aria-hidden="true">→</i>
+                  </button>
+                  <button type="button" class="setup-option" id="setupClaude">
+                    <span class="desk-mark claude" aria-hidden="true">✳</span>
+                    <span><b>Claude</b><small>使用 Claude Console API Key</small></span><i aria-hidden="true">→</i>
+                  </button>
+                </div>
+                <div id="setupClaudeSlot"></div>
+                <button class="desk-link" type="button" id="setupCancel" hidden>取消登录</button>
+              </div>
+              <div id="setupChoose" hidden>
+                <label class="desk-field"><span id="setupProvider" data-i18n-ignore></span>
+                  <select id="setupModel" aria-label="选择模型"></select>
+                </label>
+                <div class="setup-defaults"><span>只读权限</span><span>标准速度</span><span>模型默认推理强度</span></div>
+                <div class="desk-actions">
+                  <button type="button" class="desk-primary" id="setupCreate">创建只读密钥</button>
+                  <button type="button" class="desk-secondary" id="setupAdvanced">自定义权限与参数</button>
+                  <button type="button" class="desk-link" id="setupBack">更换服务商</button>
+                </div>
+              </div>
+              <div id="setupFinish" hidden>
+                <p id="setupBound" class="quick-model" data-i18n-ignore></p>
+                <div class="setup-options">
+                  <button type="button" class="setup-option" id="setupLocal">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M7 21h10"/></svg>
+                    <span><b>在本机使用</b><small>复制配置或下载示例</small></span><i aria-hidden="true">→</i>
+                  </button>
+                  <button type="button" class="setup-option" id="setupRemote">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8 10.5 7-4m-7 7 7 4"/></svg>
+                    <span><b>在其他电脑使用</b><small>选择局域网或 Tailscale</small></span><i aria-hidden="true">→</i>
+                  </button>
+                </div>
+                <div class="desk-actions"><button type="button" class="desk-primary" id="setupTest">测试此 Key</button><button type="button" class="desk-link" id="setupManage">管理密钥</button></div>
+              </div>
+              <p class="desk-error" id="setupIssue" role="status" hidden></p>
+              <footer class="setup-foot">
+                <span>无需注册 Agent Gateway 账号</span>
+                <button type="button" class="desk-link" data-desk-view="connections">检查模型连接</button>
+              </footer>
+            </div>
+          </section>
+          <section class="desk-hero">
+            <div class="desk-hero-copy">
+              <span class="desk-status" id="deskHostStatus" role="status">正在读取 Host</span>
+              <h2>本机网关</h2>
+              <div class="desk-endpoint">
+                <code id="deskEndpoint" data-i18n-ignore></code>
+                <button type="button" id="deskCopyEndpoint" aria-label="复制 API 地址" title="复制 API 地址"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h1"/></svg></button>
+              </div>
+              <div class="desk-actions"><button type="button" class="desk-primary" id="deskNext"><span>连接模型</span><i aria-hidden="true">→</i></button><button type="button" class="desk-quiet" data-desk-view="usage">管理 Host</button></div>
+              <button type="button" class="desk-link" data-desk-view="quick">快速接入 <i aria-hidden="true">→</i></button>
+              <button type="button" id="deskShareStart" class="desk-link" data-desk-view="share" hidden><span>共享 API</span><i aria-hidden="true">→</i></button>
+            </div>
+            <div class="desk-route" aria-hidden="true">
+              <div class="desk-route-hub"><span class="desk-route-symbol">⬡</span><b>Gateway</b></div><i class="desk-route-lines"></i>
+              <div class="desk-route-ends"><span data-route="codex"><i></i>Codex</span><span data-route="claude"><i></i>Claude</span></div>
+            </div>
+          </section>
+          <div class="desk-metrics">
+            <article><span>可用 Gateway Key</span><strong id="deskKeyCount">—</strong><button type="button" class="desk-link" data-desk-view="keys">管理密钥 <i aria-hidden="true">→</i></button></article>
+            <article><span>外部 API 调用</span><strong id="deskCalls">—</strong><small>现有密钥，自上次重置</small></article>
+            <article><span>外部调用 Token</span><strong id="deskTokens">—</strong><small>现有密钥，自上次重置</small></article>
+          </div>
+          <section class="desk-card">
+            <header class="desk-card-title"><h2>模型连接</h2><button type="button" class="desk-link" data-desk-view="connections">管理连接 <i aria-hidden="true">→</i></button></header>
+            <div class="desk-summary-row"><span class="desk-mark codex" aria-hidden="true">›_</span><div><strong>Codex</strong><small>OpenAI · ChatGPT</small></div><span class="desk-status" data-provider-status="codex">正在检测</span></div>
+            <div class="desk-summary-row"><span class="desk-mark claude" aria-hidden="true">✳</span><div><strong>Claude</strong><small>Anthropic · API Key</small></div><span class="desk-status" data-provider-status="claude">正在检测</span></div>
+          </section>
+        </section>
+
+        <section class="desk-quick desktop-only" data-desk-page="quick" hidden>
+          <div class="desk-card" id="quickEmpty" hidden>
+            <h2 id="quickEmptyTitle"></h2>
+            <p id="quickEmptyNote"></p>
+            <button type="button" id="quickFix" class="desk-primary"></button>
+          </div>
+          <div class="desk-card" id="quickConnection">
+            <header class="desk-card-title">
+              <h2>接入信息</h2>
+              <button type="button" class="desk-link" id="quickManage">管理密钥</button>
+            </header>
+            <div class="quick-content">
+              <div class="quick-selects">
+                <label class="desk-field"><span>所选密钥</span><select id="quickKey" data-i18n-ignore></select></label>
+                <label class="desk-field"><span>应用运行位置</span>
+                  <select id="quickTarget">
+                    <option value="local">这台电脑</option>
+                    <option value="shared">其他电脑</option>
+                  </select>
+                </label>
+              </div>
+              <div id="quickNeedsSharing" class="quick-check" hidden>
+                <span>请先启用共享，再复制其他电脑可用的地址。</span>
+                <button type="button" class="desk-secondary" id="quickShare">设置共享</button>
+              </div>
+              <div id="quickFields">
+                <div class="quick-row"><span>API 地址</span><code id="quickAddress" data-i18n-ignore></code><button type="button" class="desk-link" id="quickCopyAddress">复制地址</button></div>
+                <div class="quick-row"><span>模型 ID</span><code id="quickModel" data-i18n-ignore></code><button type="button" class="desk-link" id="quickCopyModel">复制模型</button></div>
+                <div class="quick-row"><span>密钥</span><code id="quickMask" data-i18n-ignore></code><button type="button" class="desk-link" id="quickCopyKey">复制密钥</button></div>
+              </div>
+              <div class="quick-check" id="quickDiagnostics">
+                <div><strong id="quickStatus" role="status"></strong><small id="quickAdvice"></small></div>
+                <div class="desk-actions">
+                  <button type="button" class="desk-secondary" id="quickCheck">检查连接</button>
+                  <button type="button" class="desk-primary" id="quickTest">测试对话</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="desk-card" id="quickExamples">
+            <header class="desk-card-title"><h2>配置与示例</h2><span class="desk-card-meta">不包含密钥</span></header>
+            <div class="quick-content">
+              <div id="quickFormats" role="group" aria-label="选择接入方式">
+                <button type="button" data-format="app" aria-pressed="true">其他应用</button>
+                <button type="button" data-format="powershell" aria-pressed="false">PowerShell</button>
+                <button type="button" data-format="python" aria-pressed="false">Python</button>
+                <button type="button" data-format="node" aria-pressed="false">Node.js</button>
+                <button type="button" data-format="postman" aria-pressed="false">Postman</button>
+                <button type="button" data-format="env" aria-pressed="false">.env</button>
+              </div>
+              <p id="quickHelp"></p>
+              <pre id="quickCode" data-i18n-ignore tabindex="0"></pre>
+              <div class="desk-actions">
+                <button type="button" class="desk-secondary" id="quickCopy">复制配置</button>
+                <button type="button" class="desk-link" id="quickDownload">下载配置</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="desk-share desktop-only" data-desk-page="share" aria-label="共享 API" hidden>
+          <section class="desk-card desk-share-step">
+            <header class="desk-share-heading">
+              <h2 id="deskShareModeLabel">共享范围</h2>
+              <span class="desk-status" id="deskShareModeStatus" role="status">仅本机</span>
+            </header>
+            <div class="desk-share-body">
+              <div class="desk-share-line">
+                <fieldset class="desk-share-modes" id="deskShareMode" aria-labelledby="deskShareModeLabel">
+                  <label><input type="radio" name="shareMode" value="local" checked><span>仅本机</span></label>
+                  <label><input type="radio" name="shareMode" value="lan"><span>局域网</span></label>
+                  <label id="deskShareTailscaleMode" hidden><input type="radio" name="shareMode" value="tailscale"><span>Tailscale 私有网络</span></label>
+                  <label><input type="radio" name="shareMode" value="public"><span>公网</span></label>
+                </fieldset>
+                <button type="button" class="desk-primary" id="deskShareStartLan" hidden>启用局域网共享</button>
+                <button type="button" class="desk-primary" id="deskShareStartTailscale" hidden>启用 Tailscale 共享</button>
+              </div>
+              <label class="desk-field desk-share-adapter" id="deskShareAdapterRow" hidden>
+                <span>网络适配器</span><select id="deskShareAdapter" data-i18n-ignore></select>
+              </label>
+              <p class="desk-share-note" id="deskShareModeHint">只有这台电脑可以调用本机 API。</p>
+              <p class="desk-error" id="deskShareModeError" role="alert" hidden></p>
+              <button type="button" class="desk-quiet" id="deskShareTailscaleHelp" hidden>Tailscale 设置帮助</button>
+            </div>
+          </section>
+          <section class="desk-card desk-share-step" id="deskShareRelaySetup" hidden>
+            <header class="desk-share-heading">
+              <h2>中继共享</h2>
+              <span class="desk-status" id="deskShareAccount" role="status">未登录</span>
+            </header>
+            <form class="desk-share-body" id="deskShareServerForm">
+              <div class="desk-share-line">
+                <p class="desk-share-note" id="deskShareServerHint">在浏览器完成平台登录后，回到此处继续。</p>
+                <div class="desk-actions">
+                  <button type="submit" class="desk-secondary" id="deskShareConnect">检查并登录</button>
+                  <button type="button" class="desk-quiet" id="deskShareLogout" hidden>退出登录</button>
+                </div>
+              </div>
+              <details id="deskShareAdvanced" class="desk-share-advanced">
+                <summary>自建服务器 · 高级设置</summary>
+                <fieldset class="desk-share-modes" id="deskShareScope">
+                  <legend>服务器类型</legend>
+                  <label><input type="radio" name="shareScope" value="official" checked><span>官方平台</span></label>
+                  <label><input type="radio" name="shareScope" value="lan"><span>内网自建</span></label>
+                  <label><input type="radio" name="shareScope" value="public"><span>公网自建</span></label>
+                </fieldset>
+                <label class="desk-field desk-share-address" id="deskShareAddressRow" hidden>
+                  <span>平台地址</span>
+                  <input id="deskShareAddress" type="url" maxlength="2048" placeholder="https://platform.example.com" autocomplete="off" spellcheck="false">
+                </label>
+              </details>
+              <p class="desk-error" id="deskShareServerError" role="alert" hidden></p>
+            </form>
+            <div class="desk-share-body desk-share-relay-status">
+              <div class="desk-share-line">
+                <dl class="desk-share-checks">
+                  <div><dt>设备配对</dt><dd id="deskSharePair">待配对</dd></div>
+                  <div><dt>转发连接</dt><dd id="deskShareRelay">未连接</dd></div>
+                </dl>
+                <div class="desk-actions">
+                  <button type="button" class="desk-primary" id="deskShareEnable" disabled>启用共享</button>
+                  <button type="button" class="desk-quiet" id="deskShareRetry" hidden>重新检测</button>
+                </div>
+              </div>
+              <p class="desk-error" id="deskShareHostError" role="alert" hidden></p>
+            </div>
+          </section>
+          <section class="desk-card desk-share-step" id="deskShareAccessStep">
+            <header class="desk-share-heading">
+              <h2>调用信息</h2>
+            </header>
+            <div class="desk-share-body">
+              <div class="desk-share-line">
+                <div class="desk-field desk-share-address"><span id="deskShareApiLabel">API 地址</span><code id="deskShareApi" aria-labelledby="deskShareApiLabel">共享就绪后显示</code></div>
+                <button type="button" class="desk-secondary" id="deskShareCopyApi" disabled>复制 API 地址</button>
+              </div>
+              <div class="desk-share-line">
+                <label class="desk-field desk-share-address"><span>Gateway Key</span><select id="deskShareKey" disabled></select></label>
+                <div class="desk-actions">
+                  <button type="button" class="desk-secondary" id="deskShareCopyKey" disabled>复制 Gateway Key</button>
+                  <button type="button" class="desk-quiet" id="deskShareCreateKey">创建 Gateway Key</button>
+                </div>
+              </div>
+              <p class="desk-share-note" id="deskShareKeyDetail" data-i18n-ignore hidden></p>
+              <p class="desk-share-note" id="deskShareAccessHint">共享就绪后，在另一台电脑上运行调用示例。</p>
+              <div class="desk-share-line">
+                <button type="button" class="desk-link" id="shareQuick">快速接入</button>
+                <button type="button" class="desk-link" id="deskShareCopyExample" disabled>复制测试命令</button>
+                <button type="button" class="desk-secondary" id="deskShareStop" hidden>停止共享</button>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <section class="desk-connections desktop-only" data-desk-page="connections" aria-label="模型连接" hidden>
+          <div class="desk-card">
+            <header class="desk-card-title"><h2>服务商</h2><span class="desk-card-meta"><span>已连接</span> <b id="deskProviderCount">—</b></span></header>
+            <article class="desk-provider" data-provider="codex">
+              <div class="desk-provider-main"><span class="desk-mark codex" aria-hidden="true">›_</span><div><h3>Codex</h3><p>OpenAI · ChatGPT</p></div><span class="desk-status" data-provider-status="codex">正在检测</span></div>
+              <div class="desk-provider-controls"><details class="desk-models"><summary>可用模型 <b data-model-count="codex">—</b></summary><ul data-model-list="codex" data-i18n-ignore></ul></details><div class="desk-actions"><button class="desk-secondary" id="deskCodexAction" type="button">连接 ChatGPT</button><button class="desk-quiet" id="deskCancelLogin" type="button" hidden>取消登录</button><button class="desk-primary" data-create-for="codex" type="button" hidden>创建 Gateway Key</button></div></div>
+            </article>
+            <article class="desk-provider" data-provider="claude">
+              <div class="desk-provider-main"><span class="desk-mark claude" aria-hidden="true">✳</span><div><h3>Claude</h3><p>Anthropic · Claude Console API Key</p></div><span class="desk-status" data-provider-status="claude">正在检测</span></div>
+              <div class="desk-provider-controls"><details class="desk-models"><summary>可用模型 <b data-model-count="claude">—</b></summary><ul data-model-list="claude" data-i18n-ignore></ul></details><div class="desk-actions"><button class="desk-quiet" id="deskReplaceClaude" type="button" aria-controls="deskClaudeEditor" aria-expanded="false" hidden>更换密钥</button><button class="desk-secondary" id="deskClaudeAction" type="button">连接 Claude</button><button class="desk-primary" data-create-for="claude" type="button" hidden>创建 Gateway Key</button></div></div>
+              <div id="claudeEditorHome"><div class="desk-credential" id="deskClaudeEditor" hidden><label for="claudeConnectionKey">Claude Console API Key</label></div>
+              <p class="desk-error" id="deskClaudeError" role="status" hidden></p></div>
+            </article>
+          </div>
+          <details class="desk-card desk-diagnostics" id="deskDiagnostics"><summary>Codex 运行环境</summary></details>
+        </section>
+
         <section class="gateway-dashboard panel" id="gatewayDashboard" aria-labelledby="gatewayDashboardTitle">
           <div class="gateway-dashboard-hero">
             <div>
@@ -95,6 +362,11 @@
             <div class="gateway-dashboard-actions">
               <span class="gateway-host-status online" id="gatewayHostStatus" role="status"><span></span><span id="gatewayHostStatusText">Host 已开启</span></span>
               <button class="mini-action gateway-host-toggle" id="gatewayHostToggle" type="button" aria-pressed="true" disabled>关闭 Host</button>
+              <button class="secondary-button platform-online-button" id="platformOnlineHostButton" type="button">Online Host</button>
+              <button class="secondary-button open-test-bench platform-portal-button" id="openPlatformPortal" type="button" aria-label="打开 Platform" title="打开 Platform">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 3.5H16.5V8.5M16 4L9 11M15.5 11.5V15A1.5 1.5 0 0 1 14 16.5H5A1.5 1.5 0 0 1 3.5 15V6A1.5 1.5 0 0 1 5 4.5H8.5"/></svg>
+                <span>Platform</span>
+              </button>
               <button class="secondary-button open-test-bench" id="openApiTestBench" type="button">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3.5h6M8.2 3.5v4L4.8 14a1.7 1.7 0 0 0 1.5 2.5h7.4a1.7 1.7 0 0 0 1.5-2.5l-3.4-6.5v-4M6.8 12.5h6.4"/></svg>
                 API 测试台
@@ -105,6 +377,24 @@
           <div class="endpoint-list api-endpoints gateway-endpoints">
             <div><span>CREATE TASK</span><code id="externalTaskEndpoint">http://127.0.0.1/api/v1/external/tasks</code></div>
             <div><span>REST API</span><code id="restEndpoint">http://127.0.0.1/api/v1</code></div>
+            <div class="openai-host-endpoint">
+              <span>OPENAI HOST</span>
+              <div class="openai-host-content">
+                <div class="openai-host-address">
+                  <code id="openAiHostEndpoint">http://127.0.0.1/v1</code>
+                  <div class="openai-host-controls">
+                    <button class="online-host-check-button" id="openAiHostCheck" type="button" aria-label="检查公网 Host" title="检查公网 Host" disabled>
+                      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a7 7 0 1 0 6.2 3.8M10 6.5V10l2.5 1.5M13.8 3.8H17V.6"/></svg>
+                      <span id="openAiHostCheckLabel">检查公网</span>
+                    </button>
+                    <button class="host-view-toggle local" id="openAiHostViewToggle" type="button" aria-pressed="false" aria-label="查看公网 Host" title="查看公网 Host">
+                      <i aria-hidden="true"></i><span id="openAiHostViewLabel">本地 Host</span>
+                    </button>
+                  </div>
+                </div>
+                <small class="online-host-check-status" id="openAiHostCheckStatus" role="status" aria-live="polite" hidden></small>
+              </div>
+            </div>
           </div>
 
           <div class="gateway-kpi-grid" aria-label="API Gateway 实时指标">
@@ -191,7 +481,12 @@
               <div><h3 id="readinessGuideTitle">首次使用指引</h3><p id="readinessGuideText">请先完成 Codex 登录，然后重新检测。</p></div>
             </div>
             <div class="readiness-login-command" id="readinessLoginCommand">
-              <code>codex login</code>
+              <button class="mini-action readiness-connect-button" id="connectChatGpt" type="button" data-provider-id="chatgpt-codex">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.2 9V7.2a3.8 3.8 0 0 1 7.6 0V9M4.8 9h10.4v7H4.8zM10 11.8v1.6"/></svg>
+                <span id="connectChatGptLabel">连接 ChatGPT</span>
+              </button>
+              <button class="mini-action" id="cancelCodexLogin" type="button" hidden>取消登录</button>
+              <code aria-label="Codex 登录命令">codex login</code>
               <button class="mini-action" id="copyCodexLoginCommand" type="button">复制登录命令</button>
             </div>
           </div>
@@ -206,7 +501,9 @@
               <p>为其他程序创建 Codex Gateway API Key。每枚 Key 会锁定模型、推理强度、速度和文件权限；它不是 OpenAI API Key。</p>
             </div>
             <div class="gateway-hero-actions">
+              <button class="desk-link desktop-only" id="deskShareBackToGuide" type="button" hidden>返回共享引导</button>
               <span class="secure-chip"><span></span>仅保存哈希</span>
+              <button class="mini-action" id="openApiKeyAdvancedSettings" type="button" aria-haspopup="dialog" aria-controls="apiKeyAdvancedDialog">高级设置</button>
               <button class="mini-action" id="refreshApiKeys" type="button">刷新密钥</button>
             </div>
           </div>
@@ -218,8 +515,9 @@
               </div>
               <form id="apiKeyForm" class="api-key-form">
                 <label class="api-field api-field-wide"><span>密钥名称</span><input id="apiKeyName" maxlength="80" placeholder="例如：构建机器人" autocomplete="off"></label>
+                <label class="api-field api-field-wide"><span>供应商</span><select id="apiKeyProvider"><option value="codex">Codex</option><option value="claude" disabled>Claude</option></select></label>
                 <label class="api-field"><span>Model</span><select id="apiKeyModel"></select></label>
-                <label class="api-field"><span>Effort</span><select id="apiKeyEffort"><option>Low</option><option>Medium</option><option>High</option><option>Xhigh</option></select></label>
+                <label class="api-field"><span>Effort</span><select id="apiKeyEffort"><option>Low</option><option>Medium</option><option>High</option><option>Xhigh</option><option>Max</option></select></label>
                 <label class="api-field"><span>Speed</span><select id="apiKeySpeed"><option>Standard</option><option>Fast</option></select></label>
                 <label class="api-field"><span>文件权限</span><select id="apiKeyPermission"><option value="read-only">只读</option><option value="workspace-write" selected>仅项目</option></select></label>
                 <button class="run-button api-generate-button" id="generateApiKey" type="submit">
@@ -232,6 +530,8 @@
                 <div class="secret-reveal-copy"><span>安全保存</span><strong>之后可点击眼睛再次查看</strong></div>
                 <div class="secret-value"><input id="apiKeySecret" readonly aria-label="新生成的 API Key"><button id="copyApiKey" type="button">复制</button><button id="hideApiKeySecret" type="button">隐藏</button></div>
                 <p>完整密钥已通过 Windows 安全存储加密保存在本机。</p>
+                <button type="button" class="desk-primary desktop-only" id="deskTestNew">测试此 Key <i aria-hidden="true">→</i></button>
+              <button type="button" class="desk-secondary desktop-only" id="deskQuickNew">快速接入</button>
               </section>
             </section>
 
@@ -261,6 +561,7 @@
             </div>
             <div class="usage-header-actions">
               <span id="usageUpdatedAt">等待任务数据</span>
+              <button class="mini-action share-online-button" id="shareOnlineButton" type="button">Share online</button>
               <button class="mini-action usage-reset" id="resetUsageDashboard" type="button">Reset</button>
               <button class="mini-action" id="refreshUsageDashboard" type="button">刷新统计</button>
             </div>
@@ -533,12 +834,98 @@
     <span>设置</span>
   </button>
 
+  <dialog class="desk-test-dialog" id="deskTestDialog" aria-labelledby="deskTestTitle">
+    <header class="desk-card-title"><h2 id="deskTestTitle">测试 Gateway Key</h2><button class="desk-close" id="deskCloseTest" type="button" aria-label="关闭">×</button></header>
+    <form id="deskTestForm">
+      <label class="desk-field"><span>Gateway Key</span><select id="deskTestKey" required></select></label>
+      <div class="desk-bound"><span>绑定模型</span><strong id="deskTestModel" data-i18n-ignore></strong></div>
+      <label class="desk-field" id="deskManualKeyRow" hidden><span>完整 API Key</span><input id="deskManualKey" type="password" autocomplete="off" spellcheck="false"></label>
+      <label class="desk-field"><span>测试消息</span><textarea id="deskTestPrompt" rows="2" maxlength="4000" required placeholder="输入一条测试消息"></textarea></label>
+      <small class="test-notice">发送消息会调用所选模型，并产生实际用量。</small>
+      <button class="desk-primary" id="deskSendTest" type="submit">发送测试消息</button>
+    </form>
+    <div class="desk-test-output" hidden id="deskTestOutput" role="status">
+      <div class="desk-card-title"><strong id="deskTestStatus"></strong><span id="deskTestMetrics" data-i18n-ignore></span></div>
+      <pre id="deskTestResponse" data-i18n-ignore></pre>
+    </div>
+  </dialog>
+
+  <dialog class="settings-dialog api-key-advanced-dialog" id="apiKeyAdvancedDialog" aria-labelledby="apiKeyAdvancedTitle">
+    <div class="settings-dialog-heading">
+      <div>
+        <span class="eyebrow"><span class="live-glyph"></span>API KEY CONTROL</span>
+        <h2 id="apiKeyAdvancedTitle">API 高级设置</h2>
+        <p>管理每枚 Gateway Key 的 Token 上限和自动销毁时间。</p>
+      </div>
+      <button class="icon-button settings-dialog-close" id="closeApiKeyAdvancedSettings" type="button" aria-label="关闭 API 高级设置">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button>
+    </div>
+
+    <form class="advanced-settings-form" id="apiKeyAdvancedForm">
+      <label class="advanced-key-selector">
+        <span>选择 API Key</span>
+        <select id="apiKeyAdvancedSelect" required></select>
+      </label>
+
+      <section class="advanced-setting-card">
+        <div class="advanced-setting-copy">
+          <span class="advanced-setting-index">01</span>
+          <div>
+            <strong>Token 上限</strong>
+            <small>达到上限后拒绝新的 AI 任务；留空表示不限制。</small>
+          </div>
+        </div>
+        <label class="advanced-setting-control">
+          <span>最大累计 Token</span>
+          <input id="apiKeyTokenLimit" type="number" min="1" max="1000000000000" step="1" inputmode="numeric" placeholder="不限制">
+        </label>
+        <div class="advanced-setting-status" id="apiKeyTokenLimitStatus">当前用量：—</div>
+      </section>
+
+      <section class="advanced-setting-card">
+        <div class="advanced-setting-copy">
+          <span class="advanced-setting-index">02</span>
+          <div>
+            <strong>到期销毁</strong>
+            <small>到期后永久删除 Key 和本机保存的加密副本。</small>
+          </div>
+        </div>
+        <label class="advanced-setting-control">
+          <span>销毁倒计时</span>
+          <select id="apiKeyDisableAfter">
+            <option value="never">永不销毁</option>
+            <option value="3600">1 小时后</option>
+            <option value="86400">24 小时后</option>
+            <option value="604800">7 天后</option>
+            <option value="2592000">30 天后</option>
+            <option value="7776000">90 天后</option>
+            <option value="custom">自定义时间</option>
+          </select>
+        </label>
+        <label class="advanced-setting-control advanced-custom-expiration" id="apiKeyCustomExpirationRow" hidden>
+          <span>销毁时间</span>
+          <input id="apiKeyCustomExpiration" type="datetime-local">
+        </label>
+        <div class="advanced-setting-status" id="apiKeyExpirationStatus">当前设置：永不销毁</div>
+      </section>
+
+      <div class="advanced-settings-footer">
+        <span>设置保存在 Host 电脑，并由服务端强制执行。</span>
+        <div>
+          <button class="mini-action" id="cancelApiKeyAdvancedSettings" type="button">取消</button>
+          <button class="run-button advanced-settings-save" id="saveApiKeyAdvancedSettings" type="submit">保存设置</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
   <dialog class="settings-dialog" id="settingsDialog" aria-labelledby="settingsDialogTitle">
     <div class="settings-dialog-heading">
       <div>
         <span class="eyebrow"><span class="live-glyph"></span>SETTINGS</span>
         <h2 id="settingsDialogTitle">设置</h2>
-        <p>在这里管理外观、本地 API 端口、更新和诊断。</p>
+        <p>在这里管理外观、本地 API 端口、更新和诊断；Online Host 由平台账号管理。</p>
       </div>
       <button class="icon-button settings-dialog-close" id="closeSettingsDialog" type="button" aria-label="关闭设置">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
@@ -592,27 +979,147 @@
       </form>
     </div>
 
+    <div class="settings-preference port-preference" id="claudeConnectionSettings" hidden>
+      <span class="settings-preference-icon" aria-hidden="true">C</span>
+      <span class="settings-preference-copy">
+        <strong>Claude API Key</strong>
+        <small id="claudeConnectionStatus" aria-live="polite">Claude 未连接</small>
+      </span>
+      <form class="port-preference-control claude-connection-control" id="claudeConnectionForm">
+        <input id="claudeConnectionKey" type="password" maxlength="1024" aria-label="Claude API Key" autocomplete="off" spellcheck="false">
+        <button id="syncClaudeConnection" type="submit">连接 Claude</button>
+      </form>
+      <button class="desk-secondary desktop-only" type="button" id="deskSettingsConnections">管理连接</button>
+    </div>
+
     <div class="settings-action-grid">
-      <button class="settings-action" id="checkDesktopUpdates" type="button">
-        <span class="settings-action-icon" aria-hidden="true">↻</span>
-        <span><strong>检查更新</strong><small>连接 GitHub Releases，不会上传项目数据</small></span>
+      <button class="settings-action" id="checkDesktopUpdates" type="button" data-update-status="idle" aria-busy="false">
+        <span class="settings-action-icon" id="checkDesktopUpdatesIcon" aria-hidden="true">↻</span>
+        <span><strong id="checkDesktopUpdatesTitle">检查更新</strong><small id="checkDesktopUpdatesDescription">连接 GitHub Releases，不会上传项目数据</small></span>
       </button>
       <button class="settings-action" id="exportDiagnostics" type="button">
         <span class="settings-action-icon" aria-hidden="true">≡</span>
         <span><strong>导出诊断</strong><small>不包含提示词、附件内容或认证信息</small></span>
       </button>
+      <button class="settings-action" id="openLocalLegal" type="button">
+        <span class="settings-action-icon" aria-hidden="true">§</span>
+        <span><strong>条款、隐私与安全</strong><small>查看当前版本的本地法律和安全说明</small></span>
+      </button>
     </div>
 
     <div class="settings-dialog-footer">
-      <span class="release-status idle" id="releaseStatus" role="status" aria-live="polite"><i></i><span id="releaseStatusText">设置工具已就绪</span></span>
+      <div class="release-status-group">
+        <span class="release-status idle" id="releaseStatus" role="status" aria-live="polite"><i></i><span id="releaseStatusText">设置工具已就绪</span></span>
+        <div class="release-download-progress" id="releaseDownloadProgress" role="progressbar" aria-label="更新下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+          <span id="releaseDownloadProgressBar"></span>
+        </div>
+      </div>
       <button class="mini-action settings-release-link" id="openDesktopRelease" type="button" hidden>
-        <span>查看新版本</span><small id="availableReleaseVersion">打开 GitHub Release 页面</small>
+        <span id="releaseActionLabel">下载更新</span><small id="availableReleaseVersion">打开 GitHub Release 页面</small>
       </button>
     </div>
   </dialog>
 
+  <dialog class="settings-dialog platform-account-dialog" id="platformAccountDialog" aria-labelledby="platformAccountDialogTitle">
+    <div class="settings-dialog-heading">
+      <div>
+        <span class="eyebrow"><span class="live-glyph"></span>PLATFORM ACCOUNT</span>
+        <h2 id="platformAccountDialogTitle">平台账号</h2>
+        <p id="platformAccountDialogDescription">登录后可通过平台启用 Online Host，无需安装 Tailscale。</p>
+        <button type="button" class="desk-link desktop-only" id="deskShareFromAccount" hidden>设置共享服务器 <i aria-hidden="true">→</i></button>
+      </div>
+      <button class="icon-button settings-dialog-close" id="closePlatformAccountDialog" type="button" aria-label="关闭账号设置">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button>
+    </div>
+
+    <div class="platform-home-summary">
+      <span>平台首页</span>
+      <div class="platform-home-links">
+        <button class="platform-home-link" id="platformLocalHomepageUrl" type="button" aria-label="打开本地首页">
+          <span>本地首页</span>
+          <code data-i18n-ignore>http://127.0.0.1:8088/</code>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h9v9M16 4l-8 8M13 10v5H4V6h5"/></svg>
+        </button>
+        <button class="platform-home-link" id="platformPublicHomepageUrl" type="button" aria-label="打开公网首页">
+          <span>公网首页</span>
+          <code data-i18n-ignore>https://platform.agentgatewayplatform.cc/</code>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h9v9M16 4l-8 8M13 10v5H4V6h5"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="platform-auth-view" id="platformSignedOutView">
+      <div class="platform-browser-auth-card">
+        <span class="platform-browser-auth-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 13.5zM2 20h20M9 20h6"/></svg>
+        </span>
+        <div>
+          <strong>在浏览器中安全登录</strong>
+          <p>将在你的 Platform 页面打开登录或注册。验证成功后会自动返回本应用。</p>
+        </div>
+      </div>
+      <ol class="platform-browser-auth-steps">
+        <li><span>1</span><p><strong>打开 Platform</strong><small>使用系统浏览器访问你的平台</small></p></li>
+        <li><span>2</span><p><strong>登录或创建账号</strong><small>邮箱和密码只提交给平台服务器</small></p></li>
+        <li><span>3</span><p><strong>自动返回</strong><small>一次性授权完成后保持登录</small></p></li>
+      </ol>
+      <p class="platform-auth-error" id="platformAuthError" role="alert" hidden></p>
+      <button class="primary-button platform-browser-auth-button" id="platformBrowserLoginButton" type="button">
+        <span>前往 Platform 登录</span>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
+      </button>
+      <p class="platform-auth-hint">应用不会接收你的平台密码；授权凭证将由 Windows 安全存储加密。</p>
+    </div>
+
+    <div class="platform-profile-view" id="platformSignedInView" hidden>
+      <div class="platform-profile-card">
+        <span class="platform-profile-avatar" id="platformProfileAvatar">A</span>
+        <div><strong id="platformProfileName">—</strong><small id="platformProfileEmail">—</small></div>
+        <span class="gateway-host-status" id="platformProfileStatus"><span></span><span>已登录</span></span>
+      </div>
+      <div class="platform-host-summary">
+        <span>ONLINE HOST</span>
+        <code id="platformHostUrl">尚未启用</code>
+        <p class="platform-host-error" id="platformHostError" role="alert" hidden></p>
+      </div>
+      <div class="platform-profile-actions">
+        <button class="primary-button" id="platformProfileOnlineButton" type="button">启用 Online Host</button>
+        <button class="mini-action" id="platformLogoutButton" type="button">退出登录</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="local-terms-dialog" id="localTermsDialog" aria-labelledby="localTermsDialogTitle">
+    <div class="first-run-top">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none"><path d="M16 3.5 26.8 9.7v12.6L16 28.5 5.2 22.3V9.7L16 3.5Z"/><path d="m10.2 13 5.8-3.3 5.8 3.3v6L16 22.3 10.2 19v-6Z"/></svg>
+      </span>
+      <select id="termsLanguage" data-i18n-ignore aria-label="Choose language">
+        <option value="en">English</option>
+        <option value="zh">简体中文</option>
+      </select>
+    </div>
+    <span class="eyebrow"><span class="live-glyph"></span>首次使用确认 · 2026-07-29</span>
+    <h2 id="localTermsDialogTitle">使用 Agent Gateway 前请确认</h2>
+    <p>Agent Gateway 是个人维护的开源项目。默认服务仅监听本机；模型调用可能把提示词和你授权的文件交给所使用的 Coding Agent 与模型服务商处理。</p>
+    <ul>
+      <li><strong>本地优先：</strong>安装本身不会自动公开你的电脑或 API。</li>
+      <li><strong>保护密钥：</strong><code>ccc_live_...</code> 是敏感 Gateway Key，不是 OpenAI API Key。</li>
+      <li><strong>最低权限：</strong>AI Agent 可在授权范围内读取、修改或删除文件。</li>
+    </ul>
+    <nav class="local-terms-links" aria-label="法律与安全文件">
+      <a href="/legal/index.html#terms">本地版使用条款</a>
+      <a href="/legal/index.html#privacy">隐私说明</a>
+      <a href="/legal/index.html#security">安全说明</a>
+    </nav>
+    <label class="local-terms-check"><input id="localTermsConsent" type="checkbox"><span>我同意《本地版安装与使用确认》，并确认已阅读《隐私说明》和《安全说明》。</span></label>
+    <button class="run-button" id="acceptLocalTerms" type="button" disabled>同意并进入 Agent Gateway</button>
+    <small>如果不同意，请关闭本程序。新条款版本发布后可能需要再次确认。</small>
+  </dialog>
+
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

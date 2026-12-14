@@ -4,24 +4,71 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for public releases.
 
-## [1.0.7] - 2026-07-26
+## [Unreleased]
+
+## [3.0.16] - 2026-08-25
+
+### Fixed
+
+- Online Host now detects half-open Relay connections after missing heartbeat frames and reconnects with a fresh tunnel token, keeping public OpenAI-compatible APIs available after intermediary disconnects.
+- Relay reconnect timers remain active while Online Host is enabled, with regression coverage that simulates silent WSS connection loss.
+
+## [3.0.10] - 2026-08-01
 
 ### Added
 
+- Setup installations can now check, download, verify, and install stable GitHub Releases entirely inside Agent Gateway, with live progress and an explicit restart-to-install action.
+- Portable builds can download a new executable inside the app, verify its GitHub Release SHA-256 checksum, and relaunch the verified version without overwriting a running executable.
+- Update actions and status messages are localized in English, Simplified Chinese, Japanese, Korean, Spanish, French, German, Portuguese, and Turkish.
+
+### Changed
+
+- Update installation waits until Agent tasks are idle, then disconnects the Online Host Relay and shuts down the Local Gateway before handing control to the installer.
+- Windows Releases now publish `latest.yml` and the installer blockmap alongside the Setup and Portable executables so automatic update metadata remains complete.
+
+### Security
+
+- Renderer update controls expose only fixed IPC actions; release URLs, asset names, sizes, GitHub origins, and Portable checksums are validated before execution.
+- Downloaded updates never install after a checksum or signature-integrity failure.
+
+## [3.0.9] - 2026-08-01
+
+### Fixed
+
+- The backend OpenAPI contract test now includes the Relay tunnel-token endpoint in its expected path and operation counts.
+
+## [3.0.8] - 2026-08-01
+
+### Fixed
+
+- Release verification now covers desktop Relay resume, failure reporting, shutdown, and default local-port behavior so the security coverage gate remains above its enforced threshold.
+
+## [3.0.7] - 2026-08-01
+
+### Added
+
+- A production-capable outbound WSS Relay connects an explicitly enabled desktop Host to path-based public OpenAI-compatible endpoints without exposing the desktop loopback port.
+- Short-lived single-use tunnel tokens, Relay presence and heartbeat tracking, fixed route/header allowlists, bounded streaming flow control, concurrency limits, and end-to-end Relay tests.
+- The platform Docker stack now includes a health-checked Relay service, and the desktop reconnects it automatically after startup when Online Host is enabled.
 - OpenAI-compatible `GET /v1/models`, `POST /v1/responses`, and `POST /v1/chat/completions` endpoints backed by the existing native task manager.
 - Non-streaming and SSE streaming response conversion, OpenAI-shaped errors, per-request `X-Request-Id`, model-bound Gateway key authentication, and compatibility regression tests.
 - Base64 PNG, JPEG, and WebP image input for normal and streaming Responses and Chat Completions calls, converted locally into the existing Codex SDK `local_image` task pipeline without proxying requests to the OpenAI API.
+- A one-click Tailscale Funnel controller in the Windows desktop settings detects installation and login state, refuses conflicting port 443 routes, enables or disables the current fixed API port, and exposes a copyable public OpenAI `base_url`.
+- Tailscale command execution is isolated in the Electron main process with fixed arguments, bounded output and timeouts, structured errors, and unit coverage for discovery, connection, conflicts, enable, and disable behavior.
+- The API Gateway dashboard now has a provider-aware public Host check that verifies the external HTTPS health route, OpenAI authentication boundary, compatible error shape, and `X-Request-Id` without sending a Gateway key. The main-process provider registry currently resolves Tailscale Funnel and can add Cloudflare or other tunnel channels later.
 
 ### Changed
 
 - The OpenAPI contract and README now document the OpenAI-compatible `/v1` base URL while retaining the native asynchronous task API.
-- The repository README now displays English by default and keeps the complete Simplified Chinese guide available inline.
-- The `main` branch remains the local Host edition and does not include the V2 Online Host or Tailscale Funnel controls.
+- The GitHub documentation now includes a complete English README and language links between the Chinese and English editions.
+- The V2 desktop build keeps the embedded API on loopback while Tailscale terminates public HTTPS; third-party callers continue to authenticate only with model-bound `ccc_live_...` Gateway keys.
+- Loopback Host-header protection now accepts only the exact Tailscale device DNS name discovered by the desktop process, so Funnel traffic works without weakening the DNS-rebinding guard for arbitrary hosts.
+- The API Gateway dashboard now shows the OpenAI-compatible Host address and lets users switch the visible endpoint between the active Tailscale public URL and the local `/v1` URL.
 
 ### Fixed
 
-- English Gateway monitoring now translates the Model and Permission labels and renders relative call times without Chinese text.
-- Packaged release smoke tests now wait for the asynchronous Windows uninstall registration cleanup instead of failing on a timing race.
+- Public Host checks now bypass local Tailscale MagicDNS and validate the real public Funnel edge. The V2 desktop app monitors that path at startup and periodically, and performs a cooldown-limited HTTPS 443 route rebuild after repeated TLS failures.
+- Tailscale Funnel disable and repair operations now use the current CLI's verified `--https=443 off` form.
 
 ## [1.0.6] - 2026-07-22
 
@@ -115,7 +162,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Usage counting and per-model aggregation behavior.
 - Model selection/preset enforcement for different Gateway keys.
 
-[1.0.7]: https://github.com/daizhongtian/Agent-Gateway/compare/v1.0.6...v1.0.7
+[3.0.9]: https://github.com/daizhongtian/Agent-Gateway/compare/v3.0.8...v3.0.9
+[3.0.8]: https://github.com/daizhongtian/Agent-Gateway/compare/v3.0.7...v3.0.8
+[3.0.7]: https://github.com/daizhongtian/Agent-Gateway/compare/v3.0.6...v3.0.7
 [1.0.6]: https://github.com/daizhongtian/Agent-Gateway/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/daizhongtian/Agent-Gateway/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/daizhongtian/Agent-Gateway/compare/v1.0.3...v1.0.4

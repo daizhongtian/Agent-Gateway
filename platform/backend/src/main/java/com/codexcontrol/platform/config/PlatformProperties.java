@@ -8,20 +8,28 @@ import java.time.Duration;
 public record PlatformProperties(
         String frontendOrigin,
         String publicHostDomain,
+        String publicHostUrlTemplate,
         String relayUrl,
         boolean relayEnabled,
+        boolean localProxyEnabled,
+        String localGatewayBaseUrl,
         boolean secureCookies,
         Duration accessTokenTtl,
         Duration refreshTokenTtl,
         Duration pairingCodeTtl,
         int maxSessionsPerUser,
         int maxDevicesPerUser,
-        int maxHostsPerUser
+        int maxHostsPerUser,
+        boolean legalConsentRequired
 ) {
     public PlatformProperties {
         frontendOrigin = valueOr(frontendOrigin, "http://localhost:5173");
         publicHostDomain = valueOr(publicHostDomain, "api.localhost");
+        publicHostUrlTemplate = valueOr(
+                publicHostUrlTemplate,
+                localProxyEnabled ? "http://localhost:8080/h/{slug}/v1" : "https://{slug}." + publicHostDomain + "/v1");
         relayUrl = valueOr(relayUrl, "wss://relay.localhost/agent");
+        localGatewayBaseUrl = normalizedBaseUrl(valueOr(localGatewayBaseUrl, "http://127.0.0.1:4310"));
         accessTokenTtl = valueOr(accessTokenTtl, Duration.ofMinutes(15));
         refreshTokenTtl = valueOr(refreshTokenTtl, Duration.ofDays(30));
         pairingCodeTtl = valueOr(pairingCodeTtl, Duration.ofMinutes(10));
@@ -31,7 +39,12 @@ public record PlatformProperties(
     }
 
     public String openAiBaseUrl(String slug) {
-        return "https://" + slug + "." + publicHostDomain + "/v1";
+        return publicHostUrlTemplate.replace("{slug}", slug);
+    }
+
+    private static String normalizedBaseUrl(String value) {
+        String trimmed = value.trim();
+        return trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
     }
 
     private static String valueOr(String value, String fallback) {

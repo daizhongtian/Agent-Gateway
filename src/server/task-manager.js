@@ -9,7 +9,8 @@ import {
 } from "../runner/protocol.js";
 import { RunnerCancelledError, RunnerTimeoutError } from "../runner/codex-runner.js";
 import { badRequest, conflict, notFound, tooManyRequests } from "./errors.js";
-import { resolveModel } from "./models.js";
+import { resolveModel, supportsModelEffort } from "./models.js";
+import { DEFAULT_PROVIDER, normalizeProvider } from "./providers.js";
 import { ScratchWorkspaceManager } from "./scratch-workspaces.js";
 
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
@@ -27,6 +28,19 @@ function normalizeInput(input, projects, context = {}) {
   }
   if (input.prompt.length > 200_000) {
     throw badRequest("PROMPT_TOO_LARGE", "prompt exceeds the 200,000 character limit.");
+  }
+  if (input.outputSchema !== undefined
+    && (!input.outputSchema || typeof input.outputSchema !== "object" || Array.isArray(input.outputSchema))) {
+    throw badRequest("INVALID_OUTPUT_SCHEMA", "outputSchema must be a JSON Schema object.");
+  }
+  let outputSchema = null;
+  if (input.outputSchema) {
+    let serialized;
+    try { serialized = JSON.stringify(input.outputSchema); } catch { serialized = ""; }
+    if (!serialized || Buffer.byteLength(serialized, "utf8") > 64 * 1024) {
+      throw badRequest("INVALID_OUTPUT_SCHEMA", "outputSchema must be valid JSON no larger than 64 KiB.");
+    }
+    outputSchema = structuredClone(input.outputSchema);
   }
   if (input.imageIds !== undefined && !Array.isArray(input.imageIds)) {
     throw badRequest("INVALID_IMAGE_IDS", "imageIds must be an array of uploaded image IDs.");
@@ -46,8 +60,28 @@ function normalizeInput(input, projects, context = {}) {
   }
 
   try {
-    const model = resolveModel(input.model);
-    const permission = normalizePermission(input.permission ?? input.sandboxMode ?? "workspace-write");
+    const preset = context.taskPreset;
+    const provider = normalizeProvider(preset?.provider ?? input.provider ?? context.inferProvider(input.model));
+    const model = preset ? { id: preset.model, label: preset.modelLabel } : context.resolveModel(input.model, provider);
+    if (!model || (provider === "claude" && !preset && model.custom)) {
+      throw badRequest("MODEL_NOT_AVAILABLE", "Choose an available model from the selected provider.");
+    }
+    const effort = normalizeEffort(input.effort ?? model.defaultEffort ?? (provider === "claude" ? "none" : "high"));
+    if (!preset && !supportsModelEffort(model, effort)) {
+      throw new RangeError(`${model.label} does not support ${effort} reasoning effort.`);
+    }
+    const permission = normalizePermission(input.permission ?? input.sandboxMode ?? (
+      provider === "claude" ? "read-only" : "workspace-write"
+    ));
+    const speed = normalizeSpeed(input.speed ?? "standard");
+    if (provider === "claude") {
+      if (permission !== "read-only" || speed !== "standard" || effort !== "none" || input.networkAccessEnabled === true) {
+        throw badRequest("CLAUDE_SETTINGS_UNSUPPORTED", "Claude tasks use read-only project access and default model settings.");
+      }
+      if (input.fileIds?.length || input.imageIds?.length) {
+        throw badRequest("CLAUDE_ATTACHMENTS_UNSUPPORTED", "Claude tasks currently support text and read-only project files.");
+      }
+    }
     const approvalPolicy = normalizeApprovalPolicy(input.approvalPolicy, permission);
     if (approvalPolicy === "on-request" || approvalPolicy === "on-failure") {
       throw badRequest(
@@ -57,10 +91,12 @@ function normalizeInput(input, projects, context = {}) {
     }
     return {
       prompt: input.prompt,
+      outputSchema,
+      provider,
       model: model.id,
       modelLabel: model.label,
-      effort: normalizeEffort(input.effort ?? "high"),
-      speed: normalizeSpeed(input.speed ?? "standard"),
+      effort,
+      speed,
       permission,
       approvalPolicy,
       project: projectless
@@ -99,6 +135,8 @@ export class TaskManager {
   constructor(options) {
     this.runner = options.runner;
     this.projects = options.projects;
+    this.resolveModel = options.resolveModel ?? ((value, provider) => resolveModel(value, provider === "claude" ? [] : undefined));
+    this.inferProvider = options.inferProvider ?? (() => DEFAULT_PROVIDER);
     this.maxConcurrent = options.maxConcurrent ?? 2;
     this.maxQueued = options.maxQueued ?? 50;
     this.timeoutMs = options.timeoutMs;
@@ -109,6 +147,7 @@ export class TaskManager {
     this.scratchWorkspaces = options.scratchWorkspaces ?? new ScratchWorkspaceManager({ root: options.scratchRoot });
     this.attachmentStore = options.attachmentStore ?? options.imageStore ?? null;
     this.usageStore = options.usageStore ?? null;
+    this.onTaskFinished = typeof options.onTaskFinished === "function" ? options.onTaskFinished : null;
     this.logger = options.logger ?? console;
     this.tasks = new Map();
     this.queue = [];
@@ -124,12 +163,18 @@ export class TaskManager {
     if (this.closing) throw conflict("SERVER_SHUTTING_DOWN", "The server is shutting down.");
     const ownerId = context.ownerId ?? "local-desktop";
     const outstanding = [...this.tasks.values()].filter((task) => !TERMINAL.has(task.status));
+    const ownerLimit = context.credentialId
+      ? Math.max(1, Math.ceil(this.maxQueued / 4))
+      : this.maxQueued;
     if (outstanding.length >= this.maxQueued
-      || outstanding.filter((task) => task.ownerId === ownerId).length >= this.maxQueued) {
+      || outstanding.filter((task) => task.ownerId === ownerId).length >= ownerLimit) {
       throw tooManyRequests("TASK_QUEUE_FULL", "The task queue is full. Try again after a running task finishes.");
     }
     const normalized = normalizeInput(input, this.projects, {
       ownerId,
+      resolveModel: this.resolveModel,
+      inferProvider: this.inferProvider,
+      taskPreset: context.taskPreset,
       projectOwnerId: context.projectOwnerId ?? ownerId,
       allowAllProjects: context.allowAllProjects === true,
       requireExplicitProject: context.requireExplicitProject ?? this.requireExplicitProject,
@@ -152,8 +197,13 @@ export class TaskManager {
       id: randomUUID(),
       ownerId,
       credentialId: typeof context.credentialId === "string" ? context.credentialId : null,
+      credentialReservationId: typeof context.credentialReservationId === "string"
+        ? context.credentialReservationId
+        : null,
       status: "queued",
       prompt: normalized.prompt,
+      outputSchema: normalized.outputSchema,
+      provider: normalized.provider,
       model: normalized.model,
       modelLabel: normalized.modelLabel,
       effort: normalized.effort,
@@ -238,6 +288,14 @@ export class TaskManager {
     return cancelled;
   }
 
+  activeCredentialTaskCount() {
+    let count = 0;
+    for (const task of this.tasks.values()) {
+      if (task.credentialId && !TERMINAL.has(task.status)) count++;
+    }
+    return count;
+  }
+
   activeCredentialIds() {
     const credentialIds = new Set();
     for (const task of this.tasks.values()) {
@@ -279,6 +337,7 @@ export class TaskManager {
     const result = {
       id: task.id,
       status: task.status,
+      provider: task.provider,
       model: task.model,
       modelLabel: task.modelLabel,
       effort: task.effort,
@@ -348,11 +407,20 @@ export class TaskManager {
   }
 
   #recordUsageFinished(task) {
-    if (!this.usageStore) return;
-    try {
-      this.usageStore.recordFinished(task, task.usageGeneration);
-    } catch (error) {
-      this.logger.error?.(`[task ${task.id}] usage completion could not be recorded`, error);
+    // Settle (or durably queue) the key debit before publishing dashboard totals.
+    if (this.onTaskFinished) {
+      try {
+        this.onTaskFinished(task);
+      } catch (error) {
+        this.logger.error?.(`[task ${task.id}] credential usage could not be recorded`, error);
+      }
+    }
+    if (this.usageStore) {
+      try {
+        this.usageStore.recordFinished(task, task.usageGeneration);
+      } catch (error) {
+        this.logger.error?.(`[task ${task.id}] usage completion could not be recorded`, error);
+      }
     }
   }
 
@@ -384,12 +452,15 @@ export class TaskManager {
     task.status = "running";
     task.startedAt = now();
     task.updatedAt = task.startedAt;
-    this.#emit(task, "status", { status: "running", message: "Codex worker started." });
+    const runnerLabel = task.provider === "claude" ? "Claude" : "Codex";
+    this.#emit(task, "status", { status: "running", message: `${runnerLabel} worker started.` });
 
     let execution;
     try {
       execution = this.runner.run({
         prompt: task.prompt,
+        outputSchema: task.outputSchema,
+        provider: task.provider,
         model: task.model,
         effort: task.effort,
         speed: task.speed,
@@ -397,6 +468,7 @@ export class TaskManager {
         sandboxMode: task.sandboxMode,
         approvalPolicy: task.approvalPolicy,
         projectPath: task.project.path,
+        projectless: task.projectless,
         skipGitRepoCheck: task.skipGitRepoCheck,
         networkAccessEnabled: task.networkAccessEnabled,
         attachments: task.attachments.map((attachment) => ({
@@ -416,7 +488,7 @@ export class TaskManager {
         onEvent: (payload) => this.#runnerEvent(task, payload),
       });
     } catch {
-      this.#finalizeFailed(task, { code: "WORKER_START_FAILED", message: "Codex task worker could not start." });
+      this.#finalizeFailed(task, { code: "WORKER_START_FAILED", message: `${runnerLabel} task worker could not start.` });
       queueMicrotask(() => this.#drain());
       return;
     }
@@ -452,20 +524,23 @@ export class TaskManager {
     }
     if (payload?.kind !== "sdk" || !payload.event) return;
     const event = payload.event;
+    const runnerLabel = task.provider === "claude" ? "Claude" : "Codex";
     if (event.type === "thread.started") {
       task.threadId = event.thread_id ?? null;
-      this.#emit(task, "status", { status: task.status, message: "Codex thread started.", threadId: task.threadId });
+      this.#emit(task, "status", { status: task.status, message: `${runnerLabel} thread started.`, threadId: task.threadId });
     } else if (event.type === "turn.started") {
-      this.#emit(task, "step", { message: "Codex is working.", sdkEventType: event.type });
+      this.#emit(task, "step", { message: `${runnerLabel} is working.`, sdkEventType: event.type });
     } else if (event.type?.startsWith("item.")) {
       this.#emit(task, event.type === "item.started" ? "step" : "log", {
         message: itemMessage(event),
         sdkEventType: event.type,
         item: event.item,
+        ...(typeof event.delta === "string" ? { delta: event.delta } : {}),
       });
-    } else if (event.type === "turn.completed") {
+    } else if (event.type === "turn.completed" || (event.type === "turn.failed" && event.usage)) {
       task.usage = event.usage ?? null;
-      this.#emit(task, "log", { message: "Codex turn completed.", usage: task.usage });
+      const turnStatus = event.type === "turn.failed" ? "failed" : "completed";
+      this.#emit(task, "log", { message: `${runnerLabel} turn ${turnStatus}.`, usage: task.usage });
     }
   }
 

@@ -13,7 +13,8 @@ import path from "node:path";
 import { normalizeStoredApiKeyStore } from "../server/api-key-store.js";
 import { normalizeStoredUsageState } from "../server/usage-store.js";
 
-export const BACKUP_FORMAT = "codex-control-center-backup";
+export const BACKUP_FORMAT = "coding-agent-gateway-backup";
+export const LEGACY_BACKUP_FORMAT = "codex-control-center-backup";
 export const BACKUP_VERSION = 1;
 export const DATA_SCHEMA_VERSION = 1;
 
@@ -92,7 +93,7 @@ function cleanString(value, maxLength) {
 export function sanitizePreferences(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const result = {};
-  if (value.language === "zh" || value.language === "en") result.language = value.language;
+  if (["en", "zh"].includes(value.language)) result.language = value.language;
   const projectPath = cleanString(value.projectPath, 32_767);
   if (projectPath) result.projectPath = projectPath;
   if (typeof value.projectless === "boolean") result.projectless = value.projectless;
@@ -102,6 +103,9 @@ export function sanitizePreferences(value) {
     const speed = cleanString(value.runConfig.speed, 32);
     const runConfig = {};
     if (model) runConfig.model = model;
+    const modelId = cleanString(value.runConfig.modelId, 128);
+    if (modelId && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(modelId)) runConfig.modelId = modelId;
+    if (["codex", "claude"].includes(value.runConfig.provider)) runConfig.provider = value.runConfig.provider;
     if (effort) runConfig.effort = effort;
     if (speed) runConfig.speed = speed;
     if (Object.keys(runConfig).length) result.runConfig = runConfig;
@@ -138,7 +142,7 @@ export function createBackupSnapshot(options = {}) {
 
 export function validateBackupSnapshot(value) {
   const snapshot = asPlainObject(value, "Backup");
-  if (snapshot.format !== BACKUP_FORMAT || snapshot.version !== BACKUP_VERSION) {
+  if (![BACKUP_FORMAT, LEGACY_BACKUP_FORMAT].includes(snapshot.format) || snapshot.version !== BACKUP_VERSION) {
     throw new Error("This is not a supported Agent Gateway backup.");
   }
   if (snapshot.dataSchemaVersion !== DATA_SCHEMA_VERSION) {

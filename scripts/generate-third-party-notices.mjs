@@ -41,7 +41,7 @@ for (const [lockPath, metadata] of Object.entries(lockfile.packages ?? {})) {
     for (const file of await readdir(installPath, { withFileTypes: true })) {
       if (!file.isFile() || !/^(licen[cs]e|copying|notice)(?:\..*)?$/i.test(file.name)) continue;
       const contents = await readFile(path.join(installPath, file.name), "utf8");
-      licenseFiles.push({ name: file.name, contents: contents.trim() });
+      licenseFiles.push({ name: file.name, contents: contents.trim().replace(/[ \t]+(?=\r?$)/gm, "") });
     }
   }
   packages.push({

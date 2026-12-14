@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 const DEFAULT_TIMEOUT_MS = 4_000;
@@ -7,16 +8,11 @@ const BUNDLED_RUNTIME_TIMEOUT_MS = 8_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 const SAFE_VERSION_LENGTH = 96;
 
-const WINDOWS_RUNTIMES = Object.freeze({
-  x64: Object.freeze({
-    packageName: "@openai/codex-win32-x64",
-    targetTriple: "x86_64-pc-windows-msvc",
-  }),
-  arm64: Object.freeze({
-    packageName: "@openai/codex-win32-arm64",
-    targetTriple: "aarch64-pc-windows-msvc",
-  }),
-});
+const CODEX_TARGETS = {
+  win32: { x64: "x86_64-pc-windows-msvc", arm64: "aarch64-pc-windows-msvc" },
+  linux: { x64: "x86_64-unknown-linux-musl", arm64: "aarch64-unknown-linux-musl" },
+  darwin: { x64: "x86_64-apple-darwin", arm64: "aarch64-apple-darwin" },
+};
 
 function isFile(filePath, fileExists = existsSync, fileStat = statSync) {
   try {
@@ -74,6 +70,28 @@ export function classifyLoginStatus(result) {
   };
 }
 
+function runtimeAt(root, platform, fileExists = existsSync, fileStat = statSync) {
+  const binary = platform === "win32" ? "codex.exe" : "codex";
+  const executablePath = ["bin", "codex"].map((directory) => path.join(root, directory, binary))
+    .find((candidate) => isFile(candidate, fileExists, fileStat));
+  if (!executablePath) return null;
+  const pathDirectory = ["codex-path", "path"].map((directory) => path.join(root, directory)).find(fileExists) ?? null;
+  return { executablePath, pathDirectory };
+}
+
+export function findInstalledCodexRuntime({ platform = process.platform, arch = process.arch } = {}) {
+  const targetTriple = CODEX_TARGETS[platform]?.[arch];
+  if (!targetTriple) return null;
+  try {
+    const sdkRequire = createRequire(import.meta.resolve("@openai/codex-sdk"));
+    const cliRequire = createRequire(sdkRequire.resolve("@openai/codex/package.json"));
+    const platformPackage = cliRequire.resolve(`@openai/codex-${platform}-${arch}/package.json`);
+    return runtimeAt(path.join(path.dirname(platformPackage), "vendor", targetTriple), platform);
+  } catch {
+    return null;
+  }
+}
+
 export function findBundledCodexRuntime({
   resourcesPath = process.resourcesPath,
   appPath = process.cwd(),
@@ -82,8 +100,9 @@ export function findBundledCodexRuntime({
   fileExists = existsSync,
   fileStat = statSync,
 } = {}) {
-  if (platform !== "win32" || !WINDOWS_RUNTIMES[arch]) return null;
-  const { packageName, targetTriple } = WINDOWS_RUNTIMES[arch];
+  const targetTriple = CODEX_TARGETS.win32[arch];
+  if (platform !== "win32" || !targetTriple) return null;
+  const packageName = `@openai/codex-win32-${arch}`;
   const unpackagedAppPath = appPath && !/\.asar$/iu.test(appPath)
     ? path.join(appPath, "node_modules")
     : null;
@@ -95,19 +114,8 @@ export function findBundledCodexRuntime({
   const uniqueRoots = [...new Set(roots.map((root) => path.resolve(root)))];
   for (const modulesRoot of uniqueRoots) {
     const targetRoot = path.join(modulesRoot, packageName, "vendor", targetTriple);
-    const candidates = [
-      path.join(targetRoot, "bin", "codex.exe"),
-      path.join(targetRoot, "codex", "codex.exe"),
-    ];
-    const executablePath = candidates.find((candidate) => isFile(candidate, fileExists, fileStat));
-    if (!executablePath) continue;
-    const pathDirectory = path.join(targetRoot, "codex-path");
-    return {
-      executablePath,
-      pathDirectory: fileExists(pathDirectory) ? pathDirectory : null,
-      packageName,
-      arch,
-    };
+    const runtime = runtimeAt(targetRoot, platform, fileExists, fileStat);
+    if (runtime) return { ...runtime, packageName, arch };
   }
   return null;
 }
@@ -141,7 +149,7 @@ export function executeFile(file, args = [], options = {}) {
   });
 }
 
-function runtimeEnvironment(runtime, sourceEnvironment) {
+export function runtimeEnvironment(runtime, sourceEnvironment) {
   const env = { ...sourceEnvironment };
   if (!runtime?.pathDirectory) return env;
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";

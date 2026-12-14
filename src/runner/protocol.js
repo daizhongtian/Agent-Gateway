@@ -13,6 +13,7 @@ const PERMISSION_ALIASES = new Map([
 const APPROVAL_POLICIES = new Set(["never", "on-request", "on-failure", "untrusted"]);
 
 const EFFORT_ALIASES = new Map([
+  ["none", "none"],
   ["minimal", "minimal"],
   ["low", "low"],
   ["medium", "medium"],
@@ -21,6 +22,7 @@ const EFFORT_ALIASES = new Map([
   ["ultra", "xhigh"],
   ["xhigh", "xhigh"],
   ["extra-high", "xhigh"],
+  ["max", "max"],
 ]);
 
 export const PERMISSION_PROFILES = Object.freeze({

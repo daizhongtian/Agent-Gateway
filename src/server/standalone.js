@@ -1,4 +1,4 @@
-import { startServer } from "./app.js";
+import { startStandaloneServer } from "./start-standalone.js";
 import { secretProtectorFromEnvironment } from "./secret-protector.js";
 
 let handle = null;
@@ -17,8 +17,7 @@ async function shutdown(signal) {
 }
 
 try {
-  handle = await startServer({
-    mode: "standalone",
+  handle = await startStandaloneServer({
     apiKeySecretProtector: secretProtectorFromEnvironment(),
   });
   console.log(`[server] Agent Gateway listening on ${handle.url}`);

@@ -13,6 +13,7 @@ const packageLock = JSON.parse(readFileSync(fromRoot("package-lock.json"), "utf8
 const build = packageJson.build ?? {};
 const nsis = build.nsis ?? {};
 const portable = build.portable ?? {};
+const publish = Array.isArray(build.publish) ? build.publish[0] : null;
 
 assert.match(packageJson.version, /^\d+\.\d+\.\d+$/, "package version must be a stable semver");
 assert.equal(packageJson.private, true, "private=true must remain enabled to prevent accidental npm publication");
@@ -26,6 +27,7 @@ assert.match(packageJson.homepage ?? "", /^https:\/\/github\.com\/daizhongtian\/
 assert.match(packageJson.bugs?.url ?? "", /^https:\/\/github\.com\/daizhongtian\/Agent-Gateway\/issues\/?$/i, "bugs metadata is missing");
 assert.ok(packageJson.author?.name, "author metadata is missing");
 assert.ok(packageJson.copyright, "copyright metadata is missing");
+assert.match(packageJson.dependencies?.["electron-updater"] ?? "", /^\d+\.\d+\.\d+$/, "electron-updater must be a pinned production dependency");
 
 assert.equal(build.directories?.output, "release", "all distributables must be written to release/");
 assert.equal(build.directories?.buildResources, "build", "build resources directory must be build/");
@@ -49,6 +51,10 @@ assert.equal(nsis.deleteAppDataOnUninstall, false, "installer upgrades/uninstall
 assert.match(nsis.artifactName ?? "", /Setup.*\$\{version\}.*\$\{arch\}/, "setup artifactName must contain version and architecture");
 assert.match(portable.artifactName ?? "", /Portable.*\$\{version\}.*\$\{arch\}/, "portable artifactName must contain version and architecture");
 assert.equal(portable.requestExecutionLevel, "user", "portable build must run as the current user");
+assert.equal(publish?.provider, "github", "automatic updates must use the GitHub provider");
+assert.equal(publish?.owner, "daizhongtian", "automatic updates must use the official repository owner");
+assert.equal(publish?.repo, "Agent-Gateway", "automatic updates must use the official repository");
+assert.equal(publish?.releaseType, "release", "automatic updates must use stable GitHub Releases");
 assert.ok(
   (build.asarUnpack ?? []).some((pattern) => /@openai\/codex-win32-/u.test(pattern)),
   "Windows Codex native runtimes must be unpacked from app.asar",
@@ -58,7 +64,17 @@ assert.ok(
   "the Windows tray icon must be copied to resources/icon.ico",
 );
 
-for (const script of ["dist:portable", "dist:setup", "dist:all", "check:release"]) {
+for (const script of [
+  "ci:install",
+  "ci:prepush",
+  "dist:portable",
+  "dist:setup",
+  "dist:all",
+  "check:release",
+  "release:preflight",
+  "release:v3",
+  "release:v3:push",
+]) {
   assert.ok(packageJson.scripts?.[script], `missing npm script: ${script}`);
 }
 for (const file of [
@@ -69,9 +85,50 @@ for (const file of [
   "THIRD_PARTY_NOTICES.md",
   ".github/workflows/ci.yml",
   ".github/workflows/release.yml",
+  "scripts/install-locked-dependencies.mjs",
+  "scripts/prepush-v3.mjs",
+  "scripts/publish-v3-release.mjs",
+  "scripts/push-v3-release.mjs",
 ]) {
   assert.ok(existsSync(fromRoot(file)), `missing release file: ${file}`);
 }
+
+const releaseWorkflow = readFileSync(fromRoot(".github/workflows/release.yml"), "utf8");
+for (const updateAsset of ["release/*.exe.blockmap", "release/latest.yml"]) {
+  assert.ok(releaseWorkflow.includes(updateAsset), `release workflow must upload ${updateAsset}`);
+}
+assert.match(releaseWorkflow, /gh release create[^\n]+--draft/, "new GitHub Releases must be created as drafts");
+assert.match(
+  releaseWorkflow,
+  /gh release edit \$tag --draft=false --prerelease=false --latest/,
+  "the release workflow must publish the verified draft as the Latest stable release",
+);
+assert.match(
+  releaseWorkflow,
+  /Expected exactly five release assets/,
+  "the release workflow must verify the exact updater asset set before publishing",
+);
+assert.match(
+  releaseWorkflow,
+  /- name: Packaged app smoke tests\s+run: npm run test:packaged/u,
+  "the packaged app smoke test must block release publication",
+);
+
+const releaseHelper = readFileSync(fromRoot("scripts/publish-v3-release.mjs"), "utf8");
+for (const workflowName of ["CI", "Security gates", "Performance tests", "Release Windows app"]) {
+  assert.ok(releaseHelper.includes(`\"${workflowName}\"`), `release:v3 must verify ${workflowName}`);
+}
+assert.ok(releaseHelper.includes("--verify-only"), "release:v3 must provide a read-only verification mode");
+assert.ok(releaseHelper.includes("/releases/latest"), "release:v3 must verify the public Latest Release");
+assert.ok(releaseHelper.includes('gh", ["auth", "token"]'), "release:v3 must reuse configured GitHub authentication");
+assert.ok(releaseHelper.includes("githubRequestAttempts"), "release:v3 must retry transient GitHub API failures");
+
+const performanceWorkflow = readFileSync(fromRoot(".github/workflows/performance.yml"), "utf8");
+assert.match(
+  performanceWorkflow,
+  /github\.event_name \}\}" == "push"[\s\S]+npm run performance:smoke/u,
+  "V3 pushes must use the isolated Fake Provider performance smoke gate",
+);
 
 const thirdPartyNotices = readFileSync(fromRoot("THIRD_PARTY_NOTICES.md"), "utf8");
 assert.ok(

@@ -1,24 +1,24 @@
 # Agent Gateway Platform
 
-Independent Spring Boot + React control plane for user accounts, registered devices, and stable public OpenAI-compatible Host allocations.
-
-This directory is deliberately isolated from the existing Agent Gateway desktop application. Nothing under the repository's existing `src/`, `public/`, or desktop packaging configuration is changed by this platform.
+Spring Boot + React control plane for Agent Gateway accounts, registered devices, and stable OpenAI-compatible Host allocations. V3 connects this platform directly to the desktop application.
 
 ## What is implemented
 
-- Browser registration, login, refresh, logout, and account session APIs.
+- Username-and-password browser and desktop registration, login, refresh, logout, and account session APIs, with an optional recovery email.
 - Hashed opaque access and rotating refresh tokens.
 - HttpOnly `SameSite=Strict` session cookies plus synchronizer CSRF checks.
 - Device registration, revocation, and short-lived one-time pairing codes.
 - A public desktop pairing contract that returns a device secret once.
-- Stable, opaque OPENAI HOST allocation such as `https://h-abc.api.example.com/v1`.
-- Host enable/disable and desired-online state without falsely marking a Host online.
+- Stable, opaque OPENAI HOST allocation such as `http://localhost:8088/h/h-abc/v1` during local development.
+- V3 local forwarding for exactly `GET /v1/models`, `POST /v1/responses`, and `POST /v1/chat/completions`.
+- Streaming SSE, Gateway authorization, image request bodies, compatible errors, and Request IDs are passed through without storing the Gateway key.
+- Host enable/disable and desired-online state connected to the desktop account controls.
 - PostgreSQL migrations for accounts, sessions, devices, Hosts, pairing codes, future tunnel tokens, tunnel sessions, usage buckets, and audit events.
 - React control console for all currently active account operations.
 - Docker images and a local three-service Compose stack.
-- An OpenAPI contract and a versioned Relay protocol specification for the later desktop/Relay phase.
+- An OpenAPI contract and a versioned Relay protocol specification for the later public deployment phase.
 
-The actual public Relay is intentionally not enabled here. Until a Relay server and the desktop tunnel client are connected, every allocated Host remains offline.
+The included V3 transport is intentionally a localhost development provider. It proves the complete account, pairing, Host lifecycle, and OpenAI-compatible forwarding flow. A deployed outbound Relay is still required before the same workflow is reachable from other devices over the internet.
 
 ## Directory layout
 
@@ -34,14 +34,20 @@ platform/
 ## Local run with Docker
 
 1. Copy `.env.example` to `.env`.
-2. Keep `RELAY_ENABLED=false` until the Relay is deployed.
+2. Keep `RELAY_ENABLED=false`, `LOCAL_PROXY_ENABLED=true`, and `LOCAL_GATEWAY_BASE_URL=http://host.docker.internal:4310` for local development.
 3. Start the stack:
 
 ```powershell
 docker compose --env-file .env up --build
 ```
 
-Open `http://localhost:8088`. PostgreSQL is bound to loopback only; the backend is reachable through the frontend reverse proxy.
+Open `http://localhost:8088`. Keep Agent Gateway running on port 4310. PostgreSQL and the platform console are bound to loopback only; the backend and `/h/{slug}/v1/*` proxy are reached through the frontend reverse proxy.
+
+The V3 desktop app connects to `https://platform.agentgatewayplatform.cc` by default. For local platform development, start the desktop app with `CODING_AGENT_PLATFORM_URL=http://localhost:8088`.
+
+### Bootstrap administrator
+
+The Admin Dashboard is intentionally not linked from the public landing page or user dashboard. Open `/admin` directly and sign in with an administrator account. For a new deployment, set `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_EMAIL`, and `BOOTSTRAP_ADMIN_PASSWORD` in the deployment environment for the first successful backend startup. The password must contain 12-72 characters. Remove all three bootstrap values after the account has been verified; the administrator account remains in PostgreSQL.
 
 ## Local development without Docker
 
@@ -109,15 +115,15 @@ The E2E target can be overridden with `PLATFORM_E2E_URL`. See [docs/test-report.
 - Keep `RELAY_ENABLED=false` until external `/v1/*` routing has passed end-to-end security tests.
 - Never expose the PostgreSQL port publicly.
 
-## Planned connection phase
+## Relay connection phase
 
-The next phase will consume, rather than redesign, these contracts:
+The production Relay implementation consumes these contracts:
 
 1. The desktop app requests or redeems a one-time pairing code.
 2. The server returns a device credential once.
-3. The desktop exchanges that credential for a short-lived Tunnel Token.
+3. The authenticated desktop proves the paired device secret and receives a single-use, five-minute Tunnel Token.
 4. The desktop opens an outbound WSS connection to `RELAY_URL`.
 5. Relay presence changes the Host from `offline` to `online`.
 6. The public Edge forwards only allowlisted `/v1/*` calls through that WSS connection.
 
-See `docs/relay-protocol.md` for the trust and framing rules.
+The Compose stack includes the Relay on loopback port `8092`. Keep it behind a TLS-terminating reverse proxy or Cloudflare Tunnel; never publish the container port directly. See `docs/relay-protocol.md` for the trust and framing rules.

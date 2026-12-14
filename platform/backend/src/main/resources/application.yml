@@ -48,15 +48,27 @@ management:
 platform:
   frontend-origin: ${FRONTEND_ORIGIN:http://localhost:5173}
   public-host-domain: ${PUBLIC_HOST_DOMAIN:api.localhost}
+  public-host-url-template: ${PUBLIC_HOST_URL_TEMPLATE:http://localhost:8080/h/{slug}/v1}
   relay-url: ${RELAY_URL:wss://relay.localhost/agent}
   relay-enabled: ${RELAY_ENABLED:false}
+  local-proxy-enabled: ${LOCAL_PROXY_ENABLED:true}
+  local-gateway-base-url: ${LOCAL_GATEWAY_BASE_URL:http://127.0.0.1:4310}
   secure-cookies: ${SECURE_COOKIES:false}
+  legal-consent-required: ${LEGAL_CONSENT_REQUIRED:true}
+  # Creates or promotes one verified bootstrap account on startup. Leave blank after bootstrap.
+  bootstrap-admin-username: ${BOOTSTRAP_ADMIN_USERNAME:}
+  bootstrap-admin-email: ${BOOTSTRAP_ADMIN_EMAIL:}
+  bootstrap-admin-password: ${BOOTSTRAP_ADMIN_PASSWORD:}
   access-token-ttl: ${ACCESS_TOKEN_TTL:15m}
   refresh-token-ttl: ${REFRESH_TOKEN_TTL:30d}
   pairing-code-ttl: ${PAIRING_CODE_TTL:10m}
   max-sessions-per-user: ${MAX_SESSIONS_PER_USER:10}
   max-devices-per-user: ${MAX_DEVICES_PER_USER:10}
   max-hosts-per-user: ${MAX_HOSTS_PER_USER:10}
+
+relay:
+  internal-secret: ${RELAY_INTERNAL_SECRET:}
+  tunnel-token-ttl: ${TUNNEL_TOKEN_TTL:5m}
 
 logging:
   pattern:

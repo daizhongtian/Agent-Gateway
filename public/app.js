@@ -1,7 +1,16 @@
-"use strict";
+import { normalizeLanguage, translateToEnglish } from "./i18n.js";
+import { escapeHtml, escapeAttribute, markdownToHtml } from "./modules/markdown.js";
+import {
+  firstDefined, usageNumber, asArray, unwrapPayload, emptyUsageSummary, normalizedUsageAggregate, normalizeUsageSnapshot,
+} from "./modules/usage.js";
+import { createSharingUI } from "./modules/sharing.js";
+import { createQuickConnect } from "./modules/quick-connect.js";
 
 (() => {
   const API_BASE = "/api/v1";
+  const DEFAULT_PLATFORM_URL = "https://platform.agentgatewayplatform.cc";
+  const DEFAULT_PLATFORM_LOCAL_HOMEPAGE_URL = "http://127.0.0.1:8088/";
+  const DEFAULT_PLATFORM_PUBLIC_HOMEPAGE_URL = "https://platform.agentgatewayplatform.cc/";
   const MODEL_OPTIONS = Object.freeze([
     "5.6 Sol",
     "5.6 Terra",
@@ -12,6 +21,7 @@
     "5.3 Codex Spark",
   ]);
   const EFFORT_OPTIONS = Object.freeze(["Low", "Medium", "High", "Xhigh"]);
+  const API_KEY_EFFORT_OPTIONS = Object.freeze(["None", "Minimal", ...EFFORT_OPTIONS, "Max"]);
   const SPEED_OPTIONS = Object.freeze(["Standard", "Fast"]);
   const DEFAULT_FILE_LIMITS = Object.freeze({
     maxFiles: 12,
@@ -54,446 +64,8 @@
   });
   const LANGUAGE_STORAGE_KEY = "codex.language";
   const THEME_STORAGE_KEY = "codex.theme";
-  const EN_TEXT = Object.freeze({
-    "设置": "Settings",
-    "打开设置": "Open settings",
-    "关闭设置": "Close settings",
-    "在这里管理外观、本地 API 端口、更新和诊断。": "Manage appearance, the local API port, updates, and diagnostics.",
-    "设置工具已就绪": "Settings tools are ready",
-    "仅桌面应用支持更新与诊断。": "Updates and diagnostics are available in the desktop app only.",
-    "最小化到托盘": "Minimize to tray",
-    "关闭或最小化窗口后保持 Host 与本地 API 运行": "Keep the Host and local API running after closing or minimizing the window",
-    "已开启托盘模式，关闭窗口后 Host 将继续运行。": "Tray mode enabled. The Host will keep running after the window closes.",
-    "托盘模式已关闭，关闭窗口将退出程序。": "Tray mode disabled. Closing the window will exit the application.",
-    "无法更新托盘设置。": "Unable to update the tray setting.",
-    "固定 API 端口": "Fixed API port",
-    "默认为 4310；修改后重启程序生效": "Defaults to 4310; restart the app after changing it",
-    "当前由 CODEX_DESKTOP_PORT 覆盖；保存值将在移除变量后生效": "Currently overridden by CODEX_DESKTOP_PORT; the saved value applies after removing it",
-    "保存": "Save",
-    "外观模式": "Appearance",
-    "选择适合当前环境的界面颜色": "Choose interface colors for your environment",
-    "暗色": "Dark",
-    "亮色": "Light",
-    "已切换为暗色模式。": "Dark mode enabled.",
-    "已切换为亮色模式。": "Light mode enabled.",
-    "正式版与本地数据": "Release & local data",
-    "检查 GitHub 正式版本，安全备份本地 API Key 与用量，并导出不含密钥和提示词的诊断报告。": "Check GitHub releases, safely back up local API keys and usage, and export diagnostics without keys or prompts.",
-    "当前版本": "Current version",
-    "检查更新": "Check for updates",
-    "连接 GitHub Releases，不会上传项目数据": "Connects to GitHub Releases without uploading project data",
-    "查看新版本": "View new version",
-    "打开 GitHub Release 页面": "Open the GitHub Release page",
-    "导出备份": "Export backup",
-    "API Key 使用 Windows 加密形式保存": "API keys remain encrypted with Windows secure storage",
-    "恢复备份": "Restore backup",
-    "恢复前自动创建回滚副本并重启": "Creates a rollback copy before restoring and restarting",
-    "导出诊断": "Export diagnostics",
-    "不包含提示词、附件内容或认证信息": "Excludes prompts, attachment contents, and authentication data",
-    "正式版工具已就绪": "Release tools are ready",
-    "升级与普通卸载不会删除本地数据": "Updates and normal uninstall keep local data",
-    "正在检查 GitHub 更新…": "Checking GitHub for updates…",
-    "当前已是最新版本。": "You are using the latest version.",
-    "发现可用的新版本。": "A new version is available.",
-    "仅桌面应用支持正式版工具。": "Release tools are available in the desktop app only.",
-    "备份已导出。": "Backup exported.",
-    "备份导出失败。": "Backup export failed.",
-    "备份已恢复，应用正在重启。": "Backup restored. The app is restarting.",
-    "备份恢复失败。": "Backup restore failed.",
-    "诊断报告已导出。": "Diagnostics exported.",
-    "诊断导出失败。": "Diagnostics export failed.",
-    "更新检查失败。": "Update check failed.",
-    "正在导出备份…": "Exporting backup…",
-    "正在恢复备份…": "Restoring backup…",
-    "正在导出诊断…": "Exporting diagnostics…",
-    "任务历史": "Task history",
-    "Agent Gateway 首页": "Agent Gateway home",
-    "关闭任务历史": "Close task history",
-    "新建任务": "New task",
-    "API 测试台": "API Test Bench",
-    "辅助诊断工具": "Secondary diagnostic tool",
-    "关闭 API 测试台": "Close API Test Bench",
-    "关闭测试台": "Close test bench",
-    "最近调用": "Recent calls",
-    "最近任务": "Recent tasks",
-    "刷新历史任务": "Refresh task history",
-    "刷新": "Refresh",
-    "本地 API": "Local API",
-    "API Key 与用量": "API Keys & Usage",
-    "打开任务历史": "Open task history",
-    "Codex API 控制台": "Codex API Console",
-    "生成密钥、调用 Codex、追踪用量": "Generate keys, run Codex, and track usage",
-    "API Gateway 监控": "API Gateway Monitor",
-    "监控其他程序对 Codex 的实时调用、连接、状态、耗时和 Token，用 API Key 筛选指定调用方。": "Monitor Codex calls, connections, status, latency, and tokens from other applications, filtered by API key.",
-    "API Gateway 实时指标": "Live API Gateway metrics",
-    "外部 API 任务": "External API tasks",
-    "活动连接": "Active connections",
-    "SSE 与 WebSocket": "SSE and WebSocket",
-    "累计调用": "Cumulative calls",
-    "累计 Token": "Cumulative tokens",
-    "全部 API Key": "All API keys",
-    "当前筛选范围": "Current filter",
-    "平均耗时": "Average latency",
-    "已结束调用": "Finished calls",
-    "API 调用记录": "API call history",
-    "监控": "Monitor",
-    "选择要监控的 API Key": "Select an API key to monitor",
-    "等待 API 调用": "Waiting for API calls",
-    "其他程序使用 Gateway Key 后，请求会显示在这里。": "Requests appear here after another application uses a Gateway key.",
-    "汇总所有外部程序调用，不包含本地 API 测试台任务。": "Aggregates calls from external applications and excludes local API Test Bench tasks.",
-    "模型": "Model",
-    "多个模型": "Multiple models",
-    "权限": "Permission",
-    "按 Key 配置": "Configured per key",
-    "上次调用": "Latest call",
-    "暂无": "None yet",
-    "最近状态": "Latest status",
-    "等待调用": "Waiting for calls",
-    "Token 统计中": "Calculating tokens",
-    "外部 API": "External API",
-    "已删除的 Key": "Deleted key",
-    "无项目": "No project",
-    "项目": "Project",
-    "管理 API Key": "Manage API keys",
-    "用于验证模型、项目、权限和附件链路；它不是首页的主要工作流。": "Use this to validate models, projects, permissions, and file flows; it is not the primary home workflow.",
-    "正在连接": "Connecting",
-    "本地用户": "Local user",
-    "本地": "Local",
-    "Codex 运行环境": "Codex environment",
-    "自动检查本机组件和登录状态；默认检测不会调用模型，也不会消耗 Token。": "Automatically checks local components and login status. The default check never calls a model or consumes tokens.",
-    "正在检测": "Checking",
-    "重新检测": "Check again",
-    "内置 Codex 运行组件": "Bundled Codex runtime",
-    "验证打包组件与版本": "Validates the packaged component and version",
-    "外部 Codex CLI": "External Codex CLI",
-    "Codex 桌面 App": "Codex desktop app",
-    "Codex 账号": "Codex account",
-    "可选组件": "Optional component",
-    "只检查登录状态，不读取密钥": "Checks login status only and never reads credentials",
-    "首次使用指引": "First-use guide",
-    "请先完成 Codex 登录，然后重新检测。": "Sign in to Codex, then run the check again.",
-    "复制登录命令": "Copy login command",
-    "本地只读检测": "Local read-only check",
-    "等待首次检测": "Waiting for the first check",
-    "环境已就绪": "Environment ready",
-    "需要登录": "Login required",
-    "需要检查": "Needs attention",
-    "环境不可用": "Environment unavailable",
-    "系统不支持": "Unsupported system",
-    "可用": "Available",
-    "组件缺失": "Component missing",
-    "组件异常": "Component error",
-    "请重新安装完整版本": "Reinstall the complete application",
-    "无法启动内置 Codex 运行组件": "The bundled Codex runtime could not start",
-    "不支持当前系统架构": "This system architecture is not supported",
-    "已安装": "Installed",
-    "未安装（可选）": "Not installed (optional)",
-    "不影响内置组件运行": "The bundled runtime can still work",
-    "无法启动外部 Codex CLI": "The external Codex CLI could not start",
-    "无法检测": "Could not check",
-    "Windows 应用状态检测不可用": "Windows app detection is unavailable",
-    "已登录": "Signed in",
-    "未登录": "Not signed in",
-    "状态未知": "Status unknown",
-    "ChatGPT 登录": "Signed in with ChatGPT",
-    "API Key 登录": "Signed in with API key",
-    "Codex 认证可用": "Codex authentication available",
-    "运行 codex login 后重新检测": "Run codex login, then check again",
-    "登录状态无法确认，请重新检测": "Login status could not be confirmed. Check again.",
-    "运行组件需要修复": "Runtime needs repair",
-    "内置运行组件不完整，请重新安装完整版本。": "The bundled runtime is incomplete. Reinstall the complete application.",
-    "登录后即可使用": "Sign in to continue",
-    "在 PowerShell 中运行 codex login，完成登录后点击重新检测。": "Run codex login in PowerShell, then click Check again after signing in.",
-    "需要确认登录状态": "Login status needs confirmation",
-    "未能确认 Codex 登录状态，请稍后重新检测。": "Codex login status could not be confirmed. Try the check again later.",
-    "仅桌面应用支持检测": "Checks are available in the desktop app only",
-    "请通过 Agent Gateway 桌面应用运行环境检测。": "Run the environment check from the Agent Gateway desktop app.",
-    "检测失败": "Check failed",
-    "环境检测失败，请稍后重试。": "The environment check failed. Try again later.",
-    "登录命令已复制。": "Login command copied.",
-    "模型 API Key": "Model API Keys",
-    "为其他程序创建 Codex Gateway API Key。每枚 Key 会锁定模型、推理强度、速度和文件权限；它不是 OpenAI API Key。": "Create Codex Gateway API keys for other applications. Each key locks the model, reasoning effort, speed, and file permissions; it is not an OpenAI API key.",
-    "Host 已开启": "Host enabled",
-    "Host 已关闭": "Host disabled",
-    "关闭 Host": "Disable Host",
-    "开启 Host": "Enable Host",
-    "仅保存哈希": "Hashes only",
-    "刷新密钥": "Refresh keys",
-    "创建访问密钥": "Create access key",
-    "调用方只需提交 prompt 和项目，运行配置由 Key 强制应用。": "Callers only submit a prompt and project; the key enforces the runtime configuration.",
-    "密钥名称": "Key name",
-    "例如：构建机器人": "For example: Build bot",
-    "文件权限": "File permissions",
-    "只读": "Read only",
-    "仅项目": "Project only",
-    "生成 API Key": "Generate API Key",
-    "安全保存": "Secure storage",
-    "之后可点击眼睛再次查看": "Use the eye button to view it again later",
-    "新生成的 API Key": "Newly generated API key",
-    "复制": "Copy",
-    "隐藏": "Hide",
-    "完整密钥已通过 Windows 安全存储加密保存在本机。": "The full key is encrypted locally with Windows secure storage.",
-    "已创建的密钥": "Created keys",
-    "正在读取…": "Loading…",
-    "正在读取本机密钥…": "Loading local keys…",
-    "其他程序调用": "Use from other applications",
-    "把 Key 放入 Authorization 请求头，不要放在 URL 中。": "Put the key in the Authorization header, not in the URL.",
-    "复制示例": "Copy example",
-    "Codex 用量": "Codex Usage",
-    "持续累计所有桌面任务和 API Key 调用，跨越程序重启保存，直到手动 Reset。": "Continuously totals all desktop tasks and API key calls, persists across restarts, and continues until manually reset.",
-    "等待任务数据": "Waiting for task data",
-    "再次确认": "Confirm again",
-    "刷新统计": "Refresh stats",
-    "总 Token": "Total tokens",
-    "任务总数": "Total tasks",
-    "成功率": "Success rate",
-    "已结束任务": "Finished tasks",
-    "输入 Token": "Input tokens",
-    "包含缓存输入": "Includes cached input",
-    "输出 Token": "Output tokens",
-    "模型输出": "Model output",
-    "缓存 Token": "Cached tokens",
-    "输入缓存命中": "Input cache hits",
-    "推理 Token": "Reasoning tokens",
-    "输出中的推理用量": "Reasoning used in output",
-    "Token 构成": "Token breakdown",
-    "缓存是输入的一部分，推理是输出的一部分。": "Cached tokens are part of input; reasoning tokens are part of output.",
-    "输入占比": "Input share",
-    "输出占比": "Output share",
-    "输入缓存率": "Input cache rate",
-    "输出推理占比": "Output reasoning share",
-    "模型用量": "Model usage",
-    "显示全部有任务记录的模型，包含运行中与零 Token 任务。": "Shows every model with recorded tasks, including running and zero-token tasks.",
-    "全部模型": "All models",
-    "运行任务后显示模型分布": "Model distribution appears after tasks run",
-    "想让 Codex 完成什么？": "What should Codex do?",
-    "描述目标、约束和验收标准，剩下的交给 Codex。": "Describe the goal, constraints, and acceptance criteria, then leave the rest to Codex.",
-    "本地优先": "Local first",
-    "任务描述": "Task description",
-    "已选择的图片": "Selected images",
-    "已选择的附件": "Selected attachments",
-    "添加图片": "Add images",
-    "添加附件": "Add files",
-    "添加图片（PNG、JPEG、WebP）": "Add images (PNG, JPEG, WebP)",
-    "添加 PDF、Office、代码、文本、压缩包或图片": "Add PDF, Office, code, text, archive, or image files",
-    "移除图片": "Remove image",
-    "移除附件": "Remove attachment",
-    "例如：分析这个项目，修复登录页面的状态同步问题，并为关键流程补充测试……": "For example: Analyze this project, fix state synchronization on the login page, and add tests for critical flows…",
-    "运行": "Run",
-    "工作目录": "Working directory",
-    "工作目录模式": "Working directory mode",
-    "使用项目": "Use project",
-    "无项目": "No project",
-    "选择 Codex 可访问的项目": "Select a project Codex can access",
-    "选择目录": "Choose folder",
-    "桌面端将打开 Windows 原生目录选择器": "The desktop app will open the native Windows folder picker",
-    "文件修改权限": "File modification permission",
-    "不修改文件": "Do not modify files",
-    "推荐": "Recommended",
-    "完全访问": "Full access",
-    "谨慎使用": "Use with caution",
-    "自动拒绝需确认操作": "Automatically reject approval-required actions",
-    "SDK 非交互任务中，需要人工批准的敏感操作会被拒绝": "In non-interactive SDK tasks, sensitive actions that require human approval are rejected",
-    "自动拒绝需要人工批准的操作": "Automatically reject actions requiring human approval",
-    "Codex 运行配置": "Codex runtime configuration",
-    "已就绪": "Ready",
-    "为当前配置生成 API Key": "Generate an API key for this configuration",
-    "选项": "Options",
-    "运行任务": "Run task",
-    "取消任务": "Cancel task",
-    "任务运行信息": "Task execution information",
-    "运行状态": "Run status",
-    "等待任务": "Waiting for task",
-    "已用时间": "Elapsed time",
-    "当前任务": "Current task",
-    "执行步骤": "Execution steps",
-    "尚未开始": "Not started",
-    "文件变更": "File changes",
-    "已检测": "Detected",
-    "当前模型": "Current model",
-    "执行时间线": "Execution timeline",
-    "尚无任务": "No task",
-    "等待开始": "Waiting to start",
-    "提交任务后，Codex 的执行步骤会显示在这里。": "After you submit a task, Codex execution steps will appear here.",
-    "实时日志": "Live logs",
-    "自动滚动": "Auto-scroll",
-    "清空日志": "Clear logs",
-    "Codex 实时日志": "Codex live logs",
-    "日志流已就绪": "Log stream ready",
-    "运行任务后，命令、工具调用和执行反馈将在这里实时出现。": "Commands, tool calls, and execution feedback will appear here in real time after a task starts.",
-    "最终结果": "Final result",
-    "结果将在任务完成后呈现": "The result will appear when the task is complete",
-    "支持 Markdown 标题、列表、引用和代码块。": "Supports Markdown headings, lists, quotes, and code blocks.",
-    "数据默认保留在本机": "Data stays on this device by default",
-    "等待执行": "Queued",
-    "准备中": "Preparing",
-    "正在启动": "Starting",
-    "运行中": "Running",
-    "正在取消": "Cancelling",
-    "已取消": "Cancelled",
-    "已完成": "Completed",
-    "执行失败": "Execution failed",
-    "发生错误": "Error",
-    "任务已进入执行队列。": "Task entered the execution queue.",
-    "Codex 运行进程已启动。": "Codex worker started.",
-    "Codex 会话已建立。": "Codex thread started.",
-    "Codex 正在处理任务。": "Codex is working.",
-    "Codex 本轮执行完成。": "Codex turn completed.",
-    "任务已完成。": "Task completed.",
-    "任务执行失败。": "Task failed.",
-    "本地服务响应超时，请确认服务仍在运行。": "The local service timed out. Confirm that it is still running.",
-    "无法连接本地 Codex 服务，请检查应用服务状态。": "Could not connect to the local Codex service. Check the application service status.",
-    "关闭通知": "Dismiss notification",
-    "本地服务在线": "Local service online",
-    "服务离线": "Service offline",
-    "模型设置已恢复默认值。": "Model settings restored to defaults.",
-    "未命名任务": "Untitled task",
-    "刚刚": "Just now",
-    "等待统计数据": "Waiting for usage data",
-    "还没有历史任务": "No task history yet",
-    "运行第一个任务后，它会保留在这里。": "Your first task will appear here after it runs.",
-    "日志流已就绪": "Log stream ready",
-    "任务结束": "Task ended",
-    "运行日志": "Run log",
-    "步骤": "Step",
-    "无法加载任务历史。": "Unable to load task history.",
-    "无法读取累计用量。": "Unable to load cumulative usage.",
-    "累计用量已重置，将从下一项新任务开始统计。": "Cumulative usage was reset and will resume with the next task.",
-    "用量重置失败。": "Failed to reset usage.",
-    "任务数据格式无效。": "Invalid task data format.",
-    "无法读取任务详情。": "Unable to load task details.",
-    "浏览器仅能提供目录名称；桌面应用可获取完整 Windows 路径": "The browser can only provide the folder name; the desktop app can obtain the full Windows path",
-    "已选择：": "Selected:",
-    "无项目 · 隔离临时工作区": "No project · Isolated temporary workspace",
-    "每次任务使用全新的临时目录，任务结束后自动清理": "Each task uses a fresh temporary directory that is cleaned up when the task finishes",
-    "可粘贴 Windows 完整路径，或使用原生目录选择器": "Paste a full Windows path or use the native folder picker",
-    "请选择有效的项目目录。": "Choose a valid project directory.",
-    "服务未返回有效的项目信息。": "The service did not return valid project information.",
-    "无法注册项目目录，请确认路径存在且有权访问。": "Unable to register the project directory. Confirm the path exists and is accessible.",
-    "项目目录已更新。": "Project directory updated.",
-    "无法打开目录选择器。": "Unable to open the folder picker.",
-    "浏览器无法读取完整路径；建议在桌面应用中选择项目。": "The browser cannot read the full path; choose the project in the desktop app.",
-    "请先填写任务描述。": "Enter a task description first.",
-    "请选择或填写项目目录。": "Choose or enter a project directory.",
-    "提交任务": "Submit task",
-    "正在将任务发送到本地 Codex 服务": "Sending the task to the local Codex service",
-    "正在提交任务": "Submitting task",
-    "服务未返回有效的任务 ID。": "The service did not return a valid task ID.",
-    "等待 Codex 开始处理": "Waiting for Codex to start",
-    "无项目临时工作区": "Temporary projectless workspace",
-    "项目工作区": "Project workspace",
-    "任务已开始运行。": "Task started.",
-    "图片已添加。创建任务时会安全上传。": "Images added. They will be uploaded securely when the task is created.",
-    "附件已添加。创建任务时会安全上传。": "Files added. They will be uploaded securely when the task is created.",
-    "仅支持 PNG、JPEG 和 WebP 图片。": "Only PNG, JPEG, and WebP images are supported.",
-    "图片数量已达到上限。": "The image limit has been reached.",
-    "图片文件过大。": "The image file is too large.",
-    "正在上传任务图片": "Uploading task images",
-    "图片上传失败。": "Image upload failed.",
-    "附件上传失败。": "File upload failed.",
-    "不支持上传可执行文件、安装程序、快捷方式或磁盘镜像。": "Executables, installers, shortcuts, and disk images cannot be uploaded.",
-    "正在上传任务附件": "Uploading task files",
-    "# 可选附件：先 POST /external/uploads/files，再把返回的 file.id 放入 fileIds": "# Optional file: POST /external/uploads/files first, then put file.id into fileIds",
-    "# fileIds = @($upload.file.id)": "# fileIds = @($upload.file.id)",
-    "提交失败": "Submission failed",
-    "任务提交失败": "Task submission failed",
-    "任务提交失败。": "Task submission failed.",
-    "正在请求取消任务…": "Requesting task cancellation…",
-    "任务已取消": "Task cancelled",
-    "已停止后续执行": "Further execution stopped",
-    "已取消当前任务。": "Current task cancelled.",
-    "取消任务失败": "Failed to cancel task",
-    "取消任务失败。": "Failed to cancel task.",
-    "工具调用": "Tool call",
-    "事件": "Event",
-    "开始执行": "Execution started",
-    "正在分析任务与项目上下文": "Analyzing the task and project context",
-    "更新执行计划": "Execution plan updated",
-    "完成工具调用": "Tool call completed",
-    "执行工具调用": "Running tool call",
-    "任务完成": "Task complete",
-    "最终结果已生成": "Final result generated",
-    "任务已完成，最终结果已生成。": "Task completed and the final result is ready.",
-    "执行已由用户停止": "Execution stopped by the user",
-    "任务执行失败": "Task execution failed",
-    "事件流已连接": "Event stream connected",
-    "事件流重连中": "Reconnecting event stream",
-    "服务未就绪": "Service not ready",
-    "本地服务离线": "Local service offline",
-    "本地服务不可用。": "Local service unavailable.",
-    "当前任务仍在运行；请先取消或等待任务完成。": "A task is still running. Cancel it or wait for it to finish.",
-    "结果已复制到剪贴板。": "Result copied to the clipboard.",
-    "复制失败，请手动选择结果。": "Copy failed. Select the result manually.",
-    "复制失败，请手动复制。": "Copy failed. Copy it manually.",
-    "检查并修复这个项目": "Inspect and fix this project",
-    "正在读取 Host 状态": "Loading Host status",
-    "状态不可用": "Status unavailable",
-    "无法读取 Host 状态。": "Unable to read Host status.",
-    "再次点击关闭": "Click again to disable",
-    "再次点击关闭 Host；正在运行的外部 API 任务会被取消。": "Click Disable Host again; running external API tasks will be cancelled.",
-    "Host 已开启，现有 API Key 可以继续调用。": "Host enabled. Existing API keys can continue calling it.",
-    "Host 状态修改失败。": "Failed to change Host status.",
-    "尚未创建访问密钥": "No access keys created",
-    "创建第一枚与模型配置绑定的 Gateway API Key": "Create your first Gateway API key bound to a model configuration",
-    "未命名密钥": "Unnamed key",
-    "重置后尚无调用": "No calls since reset",
-    "有效": "Active",
-    "查看完整密钥": "Reveal full key",
-    "隐藏完整密钥": "Hide full key",
-    "旧密钥无法查看，请删除后重新生成": "This legacy key cannot be revealed. Delete it and generate a new one.",
-    "删除": "Delete",
-    "确认删除": "Confirm delete",
-    "读取失败": "Load failed",
-    "服务端未返回新密钥。": "The service did not return a new key.",
-    "API Key 已生成并安全保存，可随时点击眼睛查看。": "API key generated and securely saved. Use the eye button to reveal it at any time.",
-    "生成失败。": "Generation failed.",
-    "API Key 已永久删除。": "API key permanently deleted.",
-    "删除失败。": "Deletion failed.",
-    "无法查看此密钥。": "Unable to reveal this key.",
-    "完全访问允许修改项目外文件，请确认任务来源可信。": "Full access can modify files outside the project. Confirm that the task source is trusted.",
-    "API Key 已复制到剪贴板。": "API key copied to the clipboard.",
-    "调用示例已复制。": "API example copied.",
-    "网络不可用": "Network unavailable"
-  });
-  const EN_PATTERNS = Object.freeze([
-    [/^请求失败（HTTP (\d+)）$/, (_, status) => `Request failed (HTTP ${status})`],
-    [/^(\d+) 分钟前$/, (_, value) => `${value} min ago`],
-    [/^(\d+) 小时前$/, (_, value) => `${value} hr ago`],
-    [/^(\d+) 天前$/, (_, value) => `${value} days ago`],
-    [/^累计自 (.+)$/, (_, value) => `Accumulating since ${value}`],
-    [/^(\d+) 个累计任务$/, (_, value) => `${value} cumulative tasks`],
-    [/^(\d+) 个任务含 Token 数据$/, (_, value) => `${value} tasks include token data`],
-    [/^(\d+) 个运行中$/, (_, value) => `${value} running`],
-    [/^(\d+) 条日志$/, (_, value) => `${value} logs`],
-    [/^(\d+) 个已完成$/, (_, value) => `${value} completed`],
-    [/^步骤 (\d+)$/, (_, value) => `Step ${value}`],
-    [/^打开任务：(.+)$/, (_, value) => `Open task: ${value}`],
-    [/^已选择：(.+)$/, (_, value) => `Selected: ${value}`],
-    [/^任务 (.+) 已创建 · 无项目临时工作区$/, (_, value) => `Task ${value} created · Temporary projectless workspace`],
-    [/^任务 (.+) 已创建 · 项目工作区$/, (_, value) => `Task ${value} created · Project workspace`],
-    [/^(\d+) 个有效 · (\d+) 个已创建$/, (_, active, total) => `${active} active · ${total} created`],
-    [/^(\d+) 个密钥$/, (_, value) => `${value} keys`],
-    [/^版本 (.+)$/, (_, value) => `Version ${value}`],
-    [/^版本 (.+) · (.+)$/, (_, version, arch) => `Version ${version} · ${arch}`],
-    [/^检测于 (.+)$/, (_, value) => `Checked ${value}`],
-    [/^(.+) · (\d+) 次累计调用$/, (_, key, tasks) => `${key} · ${tasks} cumulative calls`],
-    [/^(.+) · Token 统计中$/, (_, source) => `${source} · Calculating tokens`],
-    [/^(.+) · (.+) · 无项目$/, (_, key, model) => `${key} · ${model} · No project`],
-    [/^(.+) · (.+) · 项目$/, (_, key, model) => `${key} · ${model} · Project`],
-    [/^(\d+) 次累计调用 · (.+) Token$/, (_, tasks, tokens) => `${tasks} cumulative calls · ${tokens} tokens`],
-    [/^Host 已关闭；取消 (\d+) 个外部任务，断开 (\d+) 个连接。$/, (_, tasks, connections) => `Host disabled; cancelled ${tasks} external tasks and disconnected ${connections} clients.`],
-    [/^移除图片：(.+)$/, (_, name) => `Remove image: ${name}`],
-    [/^移除附件：(.+)$/, (_, name) => `Remove file: ${name}`],
-    [/^图片文件过大。每张最大 (.+)。$/, (_, size) => `The image is too large. Maximum per image: ${size}.`],
-    [/^附件文件过大。每个文件最大 (.+)。$/, (_, size) => `The file is too large. Maximum per file: ${size}.`],
-    [/^附件总大小不能超过 (.+)。$/, (_, size) => `Combined file size cannot exceed ${size}.`],
-    [/^附件数量已达到上限。每个任务最多 (\d+) 个。$/, (_, count) => `The file limit has been reached. Maximum ${count} per task.`],
-    [/^图片数量已达到上限。每个任务最多 (\d+) 张。$/, (_, count) => `The image limit has been reached. Maximum ${count} per task.`],
-    [/^正在上传任务图片 (\d+) \/ (\d+) · (.+)$/, (_, current, total, name) => `Uploading task image ${current} / ${total} · ${name}`],
-    [/^正在上传任务附件 (\d+) \/ (\d+) · (.+)$/, (_, current, total, name) => `Uploading task file ${current} / ${total} · ${name}`],
-    [/^(.+) · Host 已关闭$/, (_, address) => `${address} · Host disabled`],
-    [/^(等待执行|准备中|正在启动|运行中|正在取消|已取消|已完成|执行失败|发生错误) · (.+)$/, (_, status, suffix) => `${EN_TEXT[status] || status} · ${suffix}`],
-    [/^工具调用 · (.+)$/, (_, tool) => `Tool call · ${tool}`]
-  ]);
+  const LOCAL_TERMS_VERSION = "2026-07-29";
+  const LOCAL_TERMS_STORAGE_KEY = "agent-gateway.local-terms.accepted-version";
   const LOCALIZABLE_ATTRIBUTES = Object.freeze(["aria-label", "title", "placeholder"]);
   const localizedTextNodes = new WeakMap();
   const localizedAttributes = new WeakMap();
@@ -501,22 +73,45 @@
 
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const desktopWorkspace = document.documentElement.classList.contains("desktop-app");
+  const sharingAvailable = desktopWorkspace && typeof window.codexDesktop?.getApiSharing === "function";
+  const tailscaleSharingAvailable = sharingAvailable && typeof window.codexDesktop.startTailscaleSharing === "function";
 
   const elements = {
     sidebar: $("#sidebar"),
     sidebarOpen: $("#sidebarOpen"),
     sidebarClose: $("#sidebarClose"),
     sidebarScrim: $("#sidebarScrim"),
-    newTaskButton: $("#newTaskButton"),
     refreshHistory: $("#refreshHistory"),
     historyList: $("#historyList"),
     connectionChip: $("#connectionChip"),
     connectionText: $("#connectionText"),
     languageSwitch: $("#languageSwitch"),
-    languageSwitchLabel: $("#languageSwitchLabel"),
-    sidebarConnectionDot: $("#sidebarConnectionDot"),
-    apiAddress: $("#apiAddress"),
+    languageSelect: $("#languageSelect"),
+    platformAccountButton: $("#platformAccountButton"),
+    platformAccountAvatar: $("#platformAccountAvatar"),
+    platformAccountName: $("#platformAccountName"),
+    platformAccountEmail: $("#platformAccountEmail"),
+    platformAccountDialog: $("#platformAccountDialog"),
+    closePlatformAccountDialog: $("#closePlatformAccountDialog"),
+    platformSignedOutView: $("#platformSignedOutView"),
+    platformSignedInView: $("#platformSignedInView"),
+    platformLocalHomepageUrl: $("#platformLocalHomepageUrl"),
+    platformPublicHomepageUrl: $("#platformPublicHomepageUrl"),
+    platformBrowserLoginButton: $("#platformBrowserLoginButton"),
+    platformAuthError: $("#platformAuthError"),
+    platformProfileAvatar: $("#platformProfileAvatar"),
+    platformProfileName: $("#platformProfileName"),
+    platformProfileEmail: $("#platformProfileEmail"),
+    platformProfileStatus: $("#platformProfileStatus"),
+    platformHostUrl: $("#platformHostUrl"),
+    platformHostError: $("#platformHostError"),
+    platformProfileOnlineButton: $("#platformProfileOnlineButton"),
+    platformLogoutButton: $("#platformLogoutButton"),
+    platformOnlineHostButton: $("#platformOnlineHostButton"),
+    shareOnlineButton: $("#shareOnlineButton"),
     gatewayDashboard: $("#gatewayDashboard"),
+    openPlatformPortal: $("#openPlatformPortal"),
     openApiTestBench: $("#openApiTestBench"),
     closeApiTestBench: $("#closeApiTestBench"),
     apiTestBench: $("#apiTestBench"),
@@ -558,6 +153,9 @@
     readinessGuideTitle: $("#readinessGuideTitle"),
     readinessGuideText: $("#readinessGuideText"),
     readinessLoginCommand: $("#readinessLoginCommand"),
+    connectChatGpt: $("#connectChatGpt"),
+    connectChatGptLabel: $("#connectChatGptLabel"),
+    cancelCodexLogin: $("#cancelCodexLogin"),
     copyCodexLoginCommand: $("#copyCodexLoginCommand"),
     readinessCheckedAt: $("#readinessCheckedAt"),
     settingsButton: $("#settingsButton"),
@@ -572,11 +170,20 @@
     themeLightButton: $("#themeLightButton"),
     desktopAppVersion: $("#desktopAppVersion"),
     checkDesktopUpdates: $("#checkDesktopUpdates"),
+    checkDesktopUpdatesTitle: $("#checkDesktopUpdatesTitle"),
+    checkDesktopUpdatesDescription: $("#checkDesktopUpdatesDescription"),
     openDesktopRelease: $("#openDesktopRelease"),
+    releaseActionLabel: $("#releaseActionLabel"),
     availableReleaseVersion: $("#availableReleaseVersion"),
+    releaseDownloadProgress: $("#releaseDownloadProgress"),
+    releaseDownloadProgressBar: $("#releaseDownloadProgressBar"),
     exportDiagnostics: $("#exportDiagnostics"),
     releaseStatus: $("#releaseStatus"),
     releaseStatusText: $("#releaseStatusText"),
+    openLocalLegal: $("#openLocalLegal"),
+    localTermsDialog: $("#localTermsDialog"),
+    localTermsConsent: $("#localTermsConsent"),
+    acceptLocalTerms: $("#acceptLocalTerms"),
     taskPrompt: $("#taskPrompt"),
     promptShell: $("#promptShell"),
     charCount: $("#charCount"),
@@ -622,22 +229,32 @@
     autoScroll: $("#autoScroll"),
     clearLog: $("#clearLog"),
     logCount: $("#logCount"),
-    resultPanel: $("#resultPanel"),
     resultContent: $("#resultContent"),
     copyResult: $("#copyResult"),
     toastRegion: $("#toastRegion"),
     apiGatewayPanel: $("#apiGatewayPanel"),
-    apiDocsButton: $("#apiDocsButton"),
     restEndpoint: $("#restEndpoint"),
     externalTaskEndpoint: $("#externalTaskEndpoint"),
+    openAiHostEndpoint: $("#openAiHostEndpoint"),
+    openAiHostCheck: $("#openAiHostCheck"),
+    openAiHostCheckLabel: $("#openAiHostCheckLabel"),
+    openAiHostCheckStatus: $("#openAiHostCheckStatus"),
+    openAiHostViewToggle: $("#openAiHostViewToggle"),
+    openAiHostViewLabel: $("#openAiHostViewLabel"),
     gatewayHostStatus: $("#gatewayHostStatus"),
     gatewayHostStatusText: $("#gatewayHostStatusText"),
     gatewayHostToggle: $("#gatewayHostToggle"),
     apiKeyForm: $("#apiKeyForm"),
     apiKeyName: $("#apiKeyName"),
+    apiKeyProvider: $("#apiKeyProvider"),
     apiKeyModel: $("#apiKeyModel"),
     apiKeyEffort: $("#apiKeyEffort"),
     apiKeySpeed: $("#apiKeySpeed"),
+    claudeConnectionSettings: $("#claudeConnectionSettings"),
+    claudeConnectionForm: $("#claudeConnectionForm"),
+    claudeConnectionKey: $("#claudeConnectionKey"),
+    syncClaudeConnection: $("#syncClaudeConnection"),
+    claudeConnectionStatus: $("#claudeConnectionStatus"),
     apiKeyPermission: $("#apiKeyPermission"),
     generateApiKey: $("#generateApiKey"),
     apiKeyReveal: $("#apiKeyReveal"),
@@ -646,6 +263,19 @@
     hideApiKeySecret: $("#hideApiKeySecret"),
     apiKeyList: $("#apiKeyList"),
     apiKeyCount: $("#apiKeyCount"),
+    openApiKeyAdvancedSettings: $("#openApiKeyAdvancedSettings"),
+    apiKeyAdvancedDialog: $("#apiKeyAdvancedDialog"),
+    closeApiKeyAdvancedSettings: $("#closeApiKeyAdvancedSettings"),
+    cancelApiKeyAdvancedSettings: $("#cancelApiKeyAdvancedSettings"),
+    apiKeyAdvancedForm: $("#apiKeyAdvancedForm"),
+    apiKeyAdvancedSelect: $("#apiKeyAdvancedSelect"),
+    apiKeyTokenLimit: $("#apiKeyTokenLimit"),
+    apiKeyTokenLimitStatus: $("#apiKeyTokenLimitStatus"),
+    apiKeyDisableAfter: $("#apiKeyDisableAfter"),
+    apiKeyCustomExpirationRow: $("#apiKeyCustomExpirationRow"),
+    apiKeyCustomExpiration: $("#apiKeyCustomExpiration"),
+    apiKeyExpirationStatus: $("#apiKeyExpirationStatus"),
+    saveApiKeyAdvancedSettings: $("#saveApiKeyAdvancedSettings"),
     refreshApiKeys: $("#refreshApiKeys"),
     apiExampleCode: $("#apiExampleCode"),
     copyApiExample: $("#copyApiExample"),
@@ -673,14 +303,22 @@
   };
 
   const state = {
-    language: "zh",
+    language: "en",
     theme: "dark",
     config: { ...DEFAULT_CONFIG },
+    savedModelPreference: false,
     modelIds: new Map(),
     modelCatalog: MODEL_OPTIONS.map((label) => ({ id: label, label })),
     apiKeys: [],
+    apiKeysLoaded: false,
+    keyListRequest: 0,
+    modelCatalogLoaded: false,
+    modelRequest: 0,
+    claudeStatus: null,
+    revealedKeyId: null,
     gatewayEnabled: true,
     gatewayStatusLoaded: false,
+    gatewayStatusUnavailable: false,
     gatewaySnapshot: { activeTasks: 0, activeConnections: 0 },
     gatewayKeyFilter: "all",
     gatewayMonitorPending: false,
@@ -688,6 +326,7 @@
     gatewayConfirmTimer: null,
     usageSummary: null,
     revealedApiKey: "",
+    advancedApiKeyId: null,
     projects: [],
     selectedProject: null,
     projectPathDraft: "",
@@ -716,38 +355,27 @@
     connectionOkay: false,
     codexReadiness: null,
     readinessChecking: false,
+    codingAgentConnectPending: false,
     releaseToolsAvailable: false,
     releaseActionPending: false,
     releaseUrl: null,
+    desktopUpdate: null,
+    desktopUpdateUnsubscribe: null,
+    openAiHostMode: null,
+    onlineHostCheck: null,
+    onlineHostCheckPending: false,
+    onlineHostMonitorTimer: null,
+    platformAccount: { signedIn: false, online: false, user: null, host: null },
+    platformAccountPending: false,
   };
 
   function activeLocale() {
-    return state.language === "en" ? "en-US" : "zh-CN";
+    return state.language === "zh" ? "zh-CN" : "en-US";
   }
 
-  function translateToEnglish(value) {
+  function translateLocalized(value) {
     const source = String(value ?? "");
-    const match = source.match(/^(\s*)([\s\S]*?)(\s*)$/);
-    if (!match || !match[2]) return source;
-    const [, leading, content, trailing] = match;
-    let translated = EN_TEXT[content];
-    if (!translated) {
-      for (const [pattern, replacement] of EN_PATTERNS) {
-        if (!pattern.test(content)) continue;
-        translated = content.replace(pattern, replacement);
-        break;
-      }
-    }
-    if (!translated) {
-      const embedded = content
-        .replaceAll("检查并修复这个项目", "Inspect and fix this project")
-        .replaceAll(
-          "# 可选附件：先 POST /external/uploads/files，再把返回的 file.id 放入 fileIds",
-          "# Optional file: POST /external/uploads/files first, then put file.id into fileIds",
-        );
-      if (embedded !== content) translated = embedded;
-    }
-    return translated ? `${leading}${translated}${trailing}` : source;
+    return state.language === "zh" ? source : translateToEnglish(source);
   }
 
   function shouldSkipLocalization(node) {
@@ -761,7 +389,7 @@
     let record = localizedTextNodes.get(node);
     if (!record) record = { source: current, rendered: current };
     else if (current !== record.rendered && current !== record.source) record.source = current;
-    const next = state.language === "en" ? translateToEnglish(record.source) : record.source;
+    const next = state.language === "zh" ? record.source : translateLocalized(record.source);
     record.rendered = next;
     localizedTextNodes.set(node, record);
     if (current !== next) node.nodeValue = next;
@@ -778,7 +406,7 @@
     let record = records.get(attribute);
     if (!record) record = { source: current, rendered: current };
     else if (current !== record.rendered && current !== record.source) record.source = current;
-    const next = state.language === "en" ? translateToEnglish(record.source) : record.source;
+    const next = state.language === "zh" ? record.source : translateLocalized(record.source);
     record.rendered = next;
     records.set(attribute, record);
     if (current !== next) element.setAttribute(attribute, next);
@@ -802,10 +430,11 @@
   }
 
   function updateLanguageControl() {
-    const english = state.language === "en";
-    elements.languageSwitchLabel.textContent = english ? "中文" : "EN";
-    const label = english ? "Switch to Chinese" : "切换为英文";
-    elements.languageSwitch.setAttribute("aria-label", label);
+    const label = state.language === "zh" ? "选择语言" : "Choose language";
+    $("#termsLanguage").value = state.language;
+    $("#termsLanguage").setAttribute("aria-label", label);
+    elements.languageSelect.value = state.language;
+    elements.languageSelect.setAttribute("aria-label", label);
     elements.languageSwitch.setAttribute("title", label);
   }
 
@@ -815,7 +444,9 @@
     renderHistory();
     renderUsageDashboard();
     renderApiKeys();
+    if (elements.apiKeyAdvancedDialog.open) renderApiKeyAdvancedSettings();
     renderCodexReadiness(state.codexReadiness);
+    renderPlatformAccount();
     renderTimeline();
     renderAllLogs();
     setResult(state.result);
@@ -826,16 +457,24 @@
   }
 
   function setLanguage(language, { persist = true, refresh = true } = {}) {
-    state.language = language === "en" ? "en" : "zh";
-    document.documentElement.lang = state.language === "en" ? "en" : "zh-CN";
-    if (persist) setStoredValue(LANGUAGE_STORAGE_KEY, state.language);
+    state.language = normalizeLanguage(language);
+    document.documentElement.lang = activeLocale();
+    if (persist) {
+      setStoredValue(LANGUAGE_STORAGE_KEY, state.language);
+      window.codexDesktop?.setInterfaceLanguage?.(state.language).catch(() => {
+        showToast("无法保存桌面语言设置。", "warning");
+      });
+    }
     if (refresh) refreshLocalizedViews();
     else localizeSubtree(document.body);
     updateLanguageControl();
   }
 
-  function initializeLocalization() {
-    setLanguage(getStoredValue(LANGUAGE_STORAGE_KEY), { persist: false, refresh: false });
+  function initializeLocalization(desktopLanguage) {
+    const language = normalizeLanguage(desktopLanguage ?? getStoredValue(LANGUAGE_STORAGE_KEY));
+    // Migrate an existing Chinese choice from the previous port-specific storage.
+    setLanguage(language, { persist: !desktopLanguage && language === "zh", refresh: false });
+    if (desktopLanguage) setStoredValue(LANGUAGE_STORAGE_KEY, language);
     localizationObserver = new MutationObserver((mutations) => {
       mutations.forEach((mutation) => {
         if (mutation.type === "characterData") localizeTextNode(mutation.target);
@@ -850,31 +489,6 @@
       attributes: true,
       attributeFilter: LOCALIZABLE_ATTRIBUTES,
     });
-  }
-
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#039;");
-  }
-
-  function escapeAttribute(value) {
-    return escapeHtml(value).replaceAll("`", "&#096;");
-  }
-
-  function asArray(value) {
-    if (Array.isArray(value)) return value;
-    if (value == null) return [];
-    return [value];
-  }
-
-  function unwrapPayload(payload) {
-    if (!payload || typeof payload !== "object") return payload;
-    if (payload.data !== undefined && Object.keys(payload).length <= 4) return payload.data;
-    return payload;
   }
 
   function extractList(payload, keys) {
@@ -930,7 +544,13 @@
   }
 
   function renderCodexReadiness(readiness = state.codexReadiness) {
+    renderDesktopConnections();
     if (!elements.codexReadinessPanel) return;
+    elements.connectChatGpt.disabled = state.codingAgentConnectPending;
+    elements.refreshCodexReadiness.disabled = state.readinessChecking || state.codingAgentConnectPending;
+    elements.cancelCodexLogin.hidden = !state.codingAgentConnectPending
+      || typeof window.codexDesktop?.cancelCodingAgentLogin !== "function";
+    elements.connectChatGptLabel.textContent = state.codingAgentConnectPending ? "正在等待浏览器授权…" : "连接 ChatGPT";
     if (state.readinessChecking || !readiness) {
       elements.readinessOverall.className = "readiness-overall checking";
       elements.readinessOverallText.textContent = state.readinessChecking ? "正在检测" : "等待首次检测";
@@ -989,7 +609,8 @@
 
     const auth = readiness.auth || {};
     if (auth.status === "logged-in") {
-      const method = auth.method === "chatgpt" ? "ChatGPT 登录" : auth.method === "api-key" ? "API Key 登录" : "Codex 认证可用";
+      const method = auth.method === "chatgpt" ? auth.email || "ChatGPT 登录"
+        : auth.method === "api-key" ? "API Key 登录" : "Codex 认证可用";
       setReadinessItem(elements.readinessAuth, elements.readinessAuthStatus, elements.readinessAuthDetail, "ready", "已登录", method);
     } else if (auth.status === "logged-out") {
       setReadinessItem(elements.readinessAuth, elements.readinessAuthStatus, elements.readinessAuthDetail, "warning", "未登录", "运行 codex login 后重新检测");
@@ -1021,7 +642,7 @@
     elements.readinessLoginCommand.hidden = overall !== "login-required";
     if (overall === "login-required") {
       elements.readinessGuideTitle.textContent = "登录后即可使用";
-      elements.readinessGuideText.textContent = "在 PowerShell 中运行 codex login，完成登录后点击重新检测。";
+      elements.readinessGuideText.textContent = "点击连接 ChatGPT，在浏览器中完成登录；程序随后会自动重新检测。";
     } else if (["unavailable", "unsupported"].includes(overall)) {
       elements.readinessGuideTitle.textContent = "运行组件需要修复";
       elements.readinessGuideText.textContent = "内置运行组件不完整，请重新安装完整版本。";
@@ -1040,7 +661,7 @@
     elements.readinessCheckedAt.textContent = Number.isFinite(checkedAt)
       ? `检测于 ${new Date(checkedAt).toLocaleString(activeLocale(), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`
       : "等待首次检测";
-    if (state.language === "en") localizeSubtree(elements.codexReadinessPanel);
+    if (state.language !== "zh") localizeSubtree(elements.codexReadinessPanel);
   }
 
   async function checkCodexReadiness({ quiet = false } = {}) {
@@ -1067,6 +688,9 @@
       }
       state.codexReadiness = result;
       setStoredValue("codex.readinessChecked", "1");
+      if (!quiet && result.modelSync === "failed") {
+        showToast("Codex 模型同步失败，暂用已有列表。", "error", 6_000);
+      }
     } catch (error) {
       state.codexReadiness = {
         checkedAt: new Date().toISOString(),
@@ -1079,14 +703,55 @@
       };
       if (!quiet) showToast(error?.message || "环境检测失败，请稍后重试。", "error", 6_000);
     } finally {
+      await loadModels();
       state.readinessChecking = false;
       elements.refreshCodexReadiness.disabled = false;
       renderCodexReadiness();
     }
   }
 
+  async function connectChatGpt() {
+    if (state.codingAgentConnectPending) return;
+    if (typeof window.codexDesktop?.connectCodingAgent !== "function") {
+      showToast("仅桌面应用支持连接 ChatGPT。", "error", 6_000);
+      return;
+    }
+    state.codingAgentConnectPending = true;
+    renderCodexReadiness();
+    try {
+      const providerId = elements.connectChatGpt.dataset.providerId || "chatgpt-codex";
+      const result = await window.codexDesktop.connectCodingAgent(providerId);
+      if (result?.readiness && typeof result.readiness === "object") {
+        state.codexReadiness = result.readiness;
+        await loadModels();
+      } else if (result?.ok !== false) {
+        await checkCodexReadiness({ quiet: true });
+      }
+      if (result?.ok === false) {
+        if (result.code === "LOGIN_CANCELLED") {
+          showToast("Codex 登录已取消。", "info");
+        } else if (result.code === "LOGIN_TIMEOUT") {
+          showToast("Codex 登录超时，请重试。", "error", 7_000);
+        } else {
+          showToast("无法启动 ChatGPT 登录，请重试或复制 codex login 命令。", "error", 7_000);
+        }
+        return;
+      }
+      if (state.codexReadiness?.modelSync === "failed") {
+        showToast("Codex 模型同步失败，暂用已有列表。", "error", 6_000);
+      } else {
+        showToast("ChatGPT 已连接。", "success");
+      }
+    } catch {
+      showToast("无法启动 ChatGPT 登录，请重试或复制 codex login 命令。", "error", 7_000);
+    } finally {
+      state.codingAgentConnectPending = false;
+      renderCodexReadiness();
+    }
+  }
+
   async function apiFetch(path, options = {}) {
-    const { timeout = 15_000, silent = false, root = false, ...fetchOptions } = options;
+    const { timeout = 15_000, silent = false, root = false, signal, ...fetchOptions } = options;
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeout);
     const headers = new Headers(fetchOptions.headers || {});
@@ -1099,7 +764,7 @@
         credentials: "same-origin",
         ...fetchOptions,
         headers,
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });
       const contentType = response.headers.get("content-type") || "";
       let payload = null;
@@ -1141,6 +806,7 @@
     const indicator = document.createElement("span");
     indicator.className = "toast-indicator";
     toast.append(indicator, text, close);
+    if (desktopWorkspace) elements.toastRegion.querySelectorAll(".toast.success, .toast.info").forEach((item) => item.remove());
     elements.toastRegion.append(toast);
 
     let timeoutId = null;
@@ -1167,7 +833,6 @@
     const normalized = status === "online" ? "online" : status === "offline" ? "offline" : "checking";
     elements.connectionChip.className = `connection-chip ${normalized}`;
     elements.connectionText.textContent = label || (normalized === "online" ? "本地服务在线" : normalized === "offline" ? "服务离线" : "正在连接");
-    elements.sidebarConnectionDot.className = `connection-dot ${normalized}`;
     state.connectionOkay = normalized === "online";
   }
 
@@ -1201,9 +866,14 @@
         const parsed = JSON.parse(savedConfig);
         if (typeof parsed.model === "string" && parsed.model.trim() && parsed.model.length <= 128) {
           state.config.model = parsed.model.trim();
+          state.savedModelPreference = true;
+          if (typeof parsed.modelId === "string" && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(parsed.modelId)) {
+            state.config.modelId = parsed.modelId;
+          }
+          if (["codex", "claude"].includes(parsed.provider)) state.config.provider = parsed.provider;
         }
         const storedEffort = parsed.effort === "Ultra" ? "Xhigh" : parsed.effort;
-        if (EFFORT_OPTIONS.includes(storedEffort)) state.config.effort = storedEffort;
+        if (API_KEY_EFFORT_OPTIONS.includes(storedEffort)) state.config.effort = storedEffort;
         if (SPEED_OPTIONS.includes(parsed.speed)) state.config.speed = parsed.speed;
       } catch {
         // Ignore malformed preferences.
@@ -1214,7 +884,8 @@
   }
 
   function storeConfig() {
-    setStoredValue("codex.runConfig", JSON.stringify(state.config));
+    const { effort, speed } = state.config;
+    setStoredValue("codex.runConfig", JSON.stringify(state.savedModelPreference ? state.config : { effort, speed }));
   }
 
   function updateConfigLabels() {
@@ -1250,8 +921,8 @@
 
   function openSubmenu(setting, focusOption = false) {
     const definitions = {
-      model: { title: "Model", options: state.modelCatalog.map((model) => model.label), selected: state.config.model },
-      effort: { title: "Effort", options: EFFORT_OPTIONS, selected: state.config.effort },
+      model: { title: "Model", options: state.modelCatalog, selected: selectedRunModel() },
+      effort: { title: "Effort", options: modelEffortOptions(state.config.modelId ?? state.config.model), selected: state.config.effort },
       speed: { title: "Speed", options: SPEED_OPTIONS, selected: state.config.speed },
     };
     const definition = definitions[setting];
@@ -1265,8 +936,9 @@
       button.className = `submenu-option${option === definition.selected ? " selected" : ""}`;
       button.setAttribute("role", "menuitemradio");
       button.setAttribute("aria-checked", String(option === definition.selected));
-      button.dataset.value = option;
-      button.textContent = option;
+      const label = typeof option === "string" ? option : option.label;
+      button.dataset.value = label;
+      button.textContent = label;
       button.addEventListener("click", () => selectSetting(setting, option));
       button.addEventListener("keydown", handleSubmenuKeydown);
       elements.submenuOptions.append(button);
@@ -1283,8 +955,21 @@
   }
 
   function selectSetting(setting, value) {
-    if (setting === "model" && state.modelCatalog.some((model) => model.label === value)) state.config.model = value;
-    if (setting === "effort" && EFFORT_OPTIONS.includes(value)) state.config.effort = value;
+    if (setting === "model") {
+      const model = state.modelCatalog.find((entry) => (
+        (entry.provider ?? "codex") === (value.provider ?? "codex")
+        && (entry.id === value.id || (value.id === value.label && entry.label === value.label))
+      ));
+      if (!model) {
+        openSubmenu("model", true);
+        return;
+      }
+      state.savedModelPreference = true;
+      setRunModel(model);
+    }
+    if (setting === "effort" && modelEffortOptions(state.config.modelId ?? state.config.model).includes(value)) {
+      state.config.effort = value;
+    }
     if (setting === "speed" && SPEED_OPTIONS.includes(value)) state.config.speed = value;
     updateConfigLabels();
     storeConfig();
@@ -1294,6 +979,8 @@
 
   function resetSettings() {
     state.config = { ...DEFAULT_CONFIG };
+    state.savedModelPreference = false;
+    fitConfigToModelCatalog();
     updateConfigLabels();
     storeConfig();
     toggleModelPopover(false);
@@ -1357,19 +1044,9 @@
     return Boolean(task && ACTIVE_STATUSES.has(normalizeStatus(task.status)));
   }
 
-  function firstDefined(...values) {
-    return values.find((value) => value !== undefined && value !== null && value !== "");
-  }
-
   function localizeEventMessage(value) {
     const message = String(value ?? "");
     return EVENT_MESSAGE_LABELS[message] || message;
-  }
-
-  function usageNumber(...values) {
-    const value = firstDefined(...values);
-    const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? Math.round(number) : 0;
   }
 
   function normalizeUsage(raw, resultValue) {
@@ -1439,7 +1116,7 @@
 
   function formatRelativeTime(value) {
     const date = value ? new Date(value) : null;
-    const english = state.language === "en";
+    const english = state.language !== "zh";
     if (!date || Number.isNaN(date.getTime())) return english ? "Just now" : "刚刚";
     const seconds = Math.round((Date.now() - date.getTime()) / 1_000);
     if (seconds < 45) return english ? "Just now" : "刚刚";
@@ -1488,66 +1165,6 @@
     return Math.max(0, Math.min(100, Math.round((Number(value) / Number(total)) * 100)));
   }
 
-  function emptyUsageSummary() {
-    return {
-      resetAt: null,
-      updatedAt: null,
-      tasks: 0,
-      active: 0,
-      finished: 0,
-      succeeded: 0,
-      reported: 0,
-      input: 0,
-      cached: 0,
-      output: 0,
-      reasoning: 0,
-      total: 0,
-      models: new Map(),
-      credentials: new Map(),
-    };
-  }
-
-  function normalizedUsageAggregate(record = {}) {
-    return {
-      tasks: usageNumber(record.tasks),
-      input: usageNumber(record.inputTokens, record.input_tokens),
-      cached: usageNumber(record.cachedInputTokens, record.cached_input_tokens),
-      output: usageNumber(record.outputTokens, record.output_tokens),
-      reasoning: usageNumber(record.reasoningOutputTokens, record.reasoning_output_tokens),
-      total: usageNumber(record.totalTokens, record.total_tokens),
-    };
-  }
-
-  function normalizeUsageSnapshot(payload) {
-    const source = unwrapPayload(payload);
-    if (!source || typeof source !== "object") return emptyUsageSummary();
-    const models = new Map(asArray(source.models).map((record) => {
-      const model = String(record?.model || record?.modelLabel || "Unknown");
-      const aggregate = normalizedUsageAggregate(record);
-      return [model, { model, ...aggregate, tokens: aggregate.total }];
-    }));
-    const credentials = new Map(asArray(source.credentials).map((record) => [
-      String(record?.credentialId || ""),
-      normalizedUsageAggregate(record),
-    ]).filter(([credentialId]) => credentialId));
-    return {
-      resetAt: source.resetAt || source.reset_at || null,
-      updatedAt: source.updatedAt || source.updated_at || null,
-      tasks: usageNumber(source.taskCount, source.task_count),
-      active: usageNumber(source.activeCount, source.active_count),
-      finished: usageNumber(source.finishedCount, source.finished_count),
-      succeeded: usageNumber(source.completedCount, source.completed_count),
-      reported: usageNumber(source.tasksWithUsage, source.tasks_with_usage),
-      input: usageNumber(source.inputTokens, source.input_tokens),
-      cached: usageNumber(source.cachedInputTokens, source.cached_input_tokens),
-      output: usageNumber(source.outputTokens, source.output_tokens),
-      reasoning: usageNumber(source.reasoningOutputTokens, source.reasoning_output_tokens),
-      total: usageNumber(source.totalTokens, source.total_tokens),
-      models,
-      credentials,
-    };
-  }
-
   function gatewayKeyById(id) {
     return state.apiKeys.find((key) => key.id === id) || null;
   }
@@ -1559,10 +1176,10 @@
     ));
   }
 
-  function gatewayUsageForCurrentFilter() {
+  function gatewayUsageForCurrentFilter(keyFilter = state.gatewayKeyFilter) {
     const summary = state.usageSummary || emptyUsageSummary();
-    if (state.gatewayKeyFilter !== "all") {
-      return summary.credentials.get(state.gatewayKeyFilter) || normalizedUsageAggregate();
+    if (keyFilter !== "all") {
+      return summary.credentials.get(keyFilter) || normalizedUsageAggregate();
     }
     return [...summary.credentials.values()].reduce((total, record) => ({
       tasks: total.tasks + record.tasks,
@@ -1664,6 +1281,7 @@
 
   function renderGatewayMonitor() {
     if (!elements.gatewayDashboard) return;
+    renderDesktopOverview();
     updateGatewayKeyFilter();
     const tasks = apiTasksForCurrentFilter();
     const usage = gatewayUsageForCurrentFilter();
@@ -1840,11 +1458,11 @@
       button.setAttribute("aria-label", `打开任务：${taskTitle(task)}`);
       const status = normalizeStatus(task.status);
       const source = task.credentialId
-        ? (gatewayKeyById(task.credentialId)?.name || "外部 API")
-        : "API 测试台";
+        ? (gatewayKeyById(task.credentialId)?.name || translateLocalized("外部 API"))
+        : translateLocalized("API 测试台");
       button.innerHTML = `
         <span class="history-status ${escapeAttribute(status)}" aria-hidden="true"></span>
-        <span class="history-content"><strong>${escapeHtml(taskTitle(task))}</strong><small>${escapeHtml(source)} · ${escapeHtml(taskTokenLabel(task))}</small></span>
+        <span class="history-content"><strong data-i18n-ignore>${escapeHtml(taskTitle(task))}</strong><small>${escapeHtml(source)} · ${escapeHtml(taskTokenLabel(task))}</small></span>
         <span class="history-time">${escapeHtml(formatRelativeTime(task.createdAt || task.startedAt))}</span>`;
       button.addEventListener("click", () => loadTask(task.id));
       elements.historyList.append(button);
@@ -1988,126 +1606,6 @@
     }
     elements.stepsMetric.textContent = String(state.steps.length);
     elements.stepsCaption.textContent = state.steps.length ? `${state.steps.filter((item) => ["completed", "success", "succeeded"].includes(item.status)).length} 个已完成` : "尚未开始";
-  }
-
-  function inlineMarkdown(text) {
-    let escaped = escapeHtml(text);
-    const codeSlots = [];
-    escaped = escaped.replace(/`([^`\n]+)`/g, (_, code) => {
-      const token = `@@INLINECODE${codeSlots.length}@@`;
-      codeSlots.push(`<code>${code}</code>`);
-      return token;
-    });
-    escaped = escaped
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/__([^_]+)__/g, "<strong>$1</strong>")
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
-      .replace(/(^|[^_])_([^_\n]+)_/g, "$1<em>$2</em>");
-    codeSlots.forEach((html, index) => {
-      escaped = escaped.replace(`@@INLINECODE${index}@@`, html);
-    });
-    return escaped;
-  }
-
-  function markdownToHtml(markdown) {
-    const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
-    const html = [];
-    let inCode = false;
-    let codeLanguage = "";
-    let codeLines = [];
-    let listType = null;
-    let paragraph = [];
-
-    const flushParagraph = () => {
-      if (!paragraph.length) return;
-      html.push(`<p>${inlineMarkdown(paragraph.join(" "))}</p>`);
-      paragraph = [];
-    };
-    const closeList = () => {
-      if (!listType) return;
-      html.push(`</${listType}>`);
-      listType = null;
-    };
-    const openList = (type) => {
-      if (listType === type) return;
-      closeList();
-      flushParagraph();
-      listType = type;
-      html.push(`<${type}>`);
-    };
-    const flushCode = () => {
-      html.push(`<pre${codeLanguage ? ` data-language="${escapeAttribute(codeLanguage)}"` : ""}><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
-      codeLines = [];
-      codeLanguage = "";
-    };
-
-    lines.forEach((line) => {
-      const fence = line.match(/^\s*```\s*([^\s`]*)/);
-      if (fence) {
-        if (inCode) {
-          inCode = false;
-          flushCode();
-        } else {
-          flushParagraph();
-          closeList();
-          inCode = true;
-          codeLanguage = fence[1] || "";
-        }
-        return;
-      }
-      if (inCode) {
-        codeLines.push(line);
-        return;
-      }
-      if (!line.trim()) {
-        flushParagraph();
-        closeList();
-        return;
-      }
-      const heading = line.match(/^(#{1,3})\s+(.+)$/);
-      if (heading) {
-        flushParagraph();
-        closeList();
-        const level = heading[1].length;
-        html.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
-        return;
-      }
-      if (/^\s*(---+|___+|\*\*\*+)\s*$/.test(line)) {
-        flushParagraph();
-        closeList();
-        html.push("<hr>");
-        return;
-      }
-      const quote = line.match(/^>\s?(.*)$/);
-      if (quote) {
-        flushParagraph();
-        closeList();
-        html.push(`<blockquote>${inlineMarkdown(quote[1])}</blockquote>`);
-        return;
-      }
-      const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
-      if (unordered) {
-        openList("ul");
-        let item = unordered[1];
-        item = item.replace(/^\[x\]\s*/i, '<span class="md-check">✓</span> ').replace(/^\[ \]\s*/, "○ ");
-        html.push(`<li>${inlineMarkdown(item).replaceAll("&lt;span class=&quot;md-check&quot;&gt;✓&lt;/span&gt;", '<span class="md-check">✓</span>')}</li>`);
-        return;
-      }
-      const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
-      if (ordered) {
-        openList("ol");
-        html.push(`<li>${inlineMarkdown(ordered[1])}</li>`);
-        return;
-      }
-      if (listType) closeList();
-      paragraph.push(line.trim());
-    });
-
-    if (inCode) flushCode();
-    flushParagraph();
-    closeList();
-    return html.join("\n");
   }
 
   function setResult(markdown, append = false) {
@@ -2594,10 +2092,6 @@
     return $("input[name='permission']:checked")?.value || "workspace-write";
   }
 
-  function resolveModelId(label) {
-    return state.modelIds.get(label) || label;
-  }
-
   function validateTaskInput() {
     const prompt = elements.taskPrompt.value.trim();
     const projectPath = state.projectless ? "" : elements.projectPath.value.trim();
@@ -2617,8 +2111,9 @@
     return { prompt, projectPath, projectless: state.projectless };
   }
 
-  function buildTaskRequest(input) {
-    const permission = readPermission();
+  function buildTaskRequest(input, model) {
+    const provider = model.provider ?? "codex";
+    const permission = provider === "claude" ? "read-only" : readPermission();
     return {
       prompt: input.prompt,
       projectless: input.projectless === true,
@@ -2626,11 +2121,12 @@
         projectPath: input.projectPath,
         projectId: state.selectedProject?.id || undefined,
       }),
-      model: resolveModelId(state.config.model),
-      modelLabel: state.config.model,
+      provider,
+      model: model.id,
+      modelLabel: model.label,
       effort: state.config.effort.toLowerCase(),
       effortLabel: state.config.effort,
-      speed: state.config.speed.toLowerCase(),
+      speed: provider === "claude" ? "standard" : state.config.speed.toLowerCase(),
       speedLabel: state.config.speed,
       sandboxMode: permission,
       permission,
@@ -2646,6 +2142,12 @@
     }
     const input = validateTaskInput();
     if (!input) return;
+    const model = selectedRunModel();
+    if (!model) {
+      showToast("已选模型暂不可用。请等待模型同步，或在模型菜单中重新选择。", "warning");
+      elements.modelTrigger.focus();
+      return;
+    }
     state.runRequestPending = true;
     elements.runButton.disabled = true;
     syncImageControls();
@@ -2659,15 +2161,14 @@
 
     let uploadedFileIds = [];
     try {
-      let request;
-      if (input.projectless) {
-        request = buildTaskRequest(input);
-      } else {
+      const request = buildTaskRequest(input, model);
+      if (!input.projectless) {
         const registeredProject = await registerProject({
           path: input.projectPath,
           name: input.projectPath.split(/[\\/]/).filter(Boolean).at(-1),
         }, { required: true });
-        request = buildTaskRequest({ ...input, projectPath: registeredProject.path });
+        request.projectPath = registeredProject.path;
+        request.projectId = registeredProject.id ?? undefined;
       }
       const uploadedFiles = await uploadSelectedImages();
       uploadedFileIds = uploadedFiles.map((file) => file.id);
@@ -2686,9 +2187,9 @@
         prompt: task.prompt || request.prompt,
         projectPath: task.projectPath || request.projectPath || "",
         projectless: request.projectless,
-        model: state.config.model,
-        effort: state.config.effort,
-        speed: state.config.speed,
+        model: request.modelLabel,
+        effort: request.effortLabel,
+        speed: request.speedLabel,
         status: ACTIVE_STATUSES.has(task.status) ? task.status : "queued",
       };
       state.currentTask = task;
@@ -3131,8 +2632,10 @@
   }
 
   async function loadModels() {
+    const request = ++state.modelRequest;
     try {
       const payload = await apiFetch("/models", { silent: true, timeout: 7_000 });
+      if (request !== state.modelRequest) return;
       const modelPayload = unwrapPayload(payload) || {};
       const fileLimits = modelPayload.fileLimits || modelPayload.file_limits;
       if (fileLimits && typeof fileLimits === "object") {
@@ -3165,20 +2668,32 @@
         if (!model || typeof model !== "object") return;
         const label = String(firstDefined(model.label, model.displayName, model.display_name, model.name, ""));
         const id = String(firstDefined(model.id, model.value, model.model, label));
-        if (label.trim() && id.trim()) discovered.push({ id: id.trim(), label: label.trim() });
+        const efforts = Array.isArray(model.efforts)
+          ? model.efforts.map((effort) => String(effort).trim().toLowerCase()).filter(Boolean)
+          : undefined;
+        if (label.trim() && id.trim()) {
+          discovered.push({
+            id: id.trim(),
+            label: label.trim(),
+            provider: model.provider ?? "codex",
+            efforts,
+            default: model.default === true,
+            defaultEffort: model.defaultEffort,
+          });
+        }
       });
       if (discovered.length) {
+        state.modelCatalogLoaded = true;
         state.modelCatalog = discovered.filter((model, index, list) => (
-          list.findIndex((candidate) => candidate.id === model.id) === index
+          list.findIndex((candidate) => candidate.id === model.id && candidate.provider === model.provider) === index
         ));
         state.modelIds.clear();
         state.modelCatalog.forEach((model) => state.modelIds.set(model.label, model.id));
-        if (!state.modelCatalog.some((model) => model.label === state.config.model)) {
-          state.config.model = state.modelCatalog[0].label;
-          storeConfig();
-        }
+        if (fitConfigToModelCatalog() && state.savedModelPreference) storeConfig();
         updateConfigLabels();
         populateApiKeyModelOptions();
+        syncApiKeyEffortOptions();
+        renderDesktopConnections();
       }
     } catch {
       // The exact UI model catalog remains available even when discovery is offline.
@@ -3217,6 +2732,7 @@
   }
 
   function showApiTestBench({ focus = false } = {}) {
+    if (desktopWorkspace) navigateDesktop("bench");
     elements.apiTestBench.hidden = false;
     document.body.classList.add("api-test-bench-visible");
     closeSidebar();
@@ -3231,13 +2747,340 @@
     }
     elements.apiTestBench.hidden = true;
     document.body.classList.remove("api-test-bench-visible");
+    if (desktopWorkspace) {
+      navigateDesktop("home");
+      return;
+    }
     elements.gatewayDashboard.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  const desktopPages = {
+    home: ["首页", "本机服务与外部应用的调用概况。"],
+    quick: ["快速接入", "将应用连接到选定的 AI 模型。"],
+    connections: ["模型连接", "连接服务商，选择此账号可用的模型。"],
+    keys: ["调用密钥", "每枚 Key 绑定一个服务商和模型。"],
+    share: ["共享 API", "按调用设备的位置选择共享范围。"],
+    usage: ["用量统计", "查看外部调用和全部任务的累计用量。"],
+    bench: ["任务调试", "使用本地会话运行任务。"],
+  };
+  let keyTestRequest = null;
+  const { sharingSetup, sharingFailure, sharingApiAddress, renderSharingSetup, refreshDesktopSharing, initializeSharingSetup } =
+    createSharingUI({
+      state, elements, $, sharingAvailable, tailscaleSharingAvailable, platformOnlineVerified,
+      usableGatewayKey, gatewayKeyById, apiFetch, copyPlainText, showToast, navigateDesktop,
+      renderPlatformAccount, toggleGatewayHost, setPlatformOnline, closePlatformAccountDialog,
+      logoutPlatformAccount, refreshPlatformAccount,
+    });
+
+  const quickConnect = desktopWorkspace && createQuickConnect({
+    $, state, navigateDesktop, providerConnected, usableGatewayKey, openProviderKeys, issueKey, openKeyTest,
+    setClaudeEditor, getStoredValue, setStoredValue, sharingSetup, sharingApiAddress, refreshDesktopSharing,
+    apiFetch, copyPlainText, loadApiKeys, toggleGatewayHost, loadGatewayHost, showToast,
+  });
+
+  function navigateDesktop(view, { focus = true } = {}) {
+    if (!desktopWorkspace || !desktopPages[view]) return;
+    elements.toastRegion.querySelectorAll(".toast.success, .toast.info").forEach((item) => item.remove());
+    for (const section of $$("[data-desk-page]")) section.hidden = section.dataset.deskPage !== view;
+    for (const button of $$(".desk-nav button")) {
+      if (button.dataset.deskView === view) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    const [title, description] = desktopPages[view];
+    const heading = $(".topbar h1");
+    heading.textContent = title;
+    $(".topbar-title p").textContent = description;
+    document.body.classList.toggle("api-test-bench-visible", view === "bench");
+    closeSidebar();
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (focus) heading.focus({ preventScroll: true });
+    quickConnect.onNavigate(view);
+    if (view === "share") {
+      sharingSetup.activeMode = null;
+      renderSharingSetup();
+      void refreshDesktopSharing({ checkTailscale: true });
+    }
+  }
+
+  function usableGatewayKey(key) {
+    return key.active !== false && !key.expired && !key.limitReached && !key.revokedAt;
+  }
+
+  function providerConnected(provider) {
+    if (provider === "claude") return Boolean(state.claudeStatus?.configured && state.claudeStatus.modelCount);
+    return state.codexReadiness?.auth?.status === "logged-in" && state.codexReadiness.overall === "ready";
+  }
+
+  function desktopNextStep() {
+    const providers = ["codex", "claude"].filter(providerConnected);
+    if (!providers.length) return { view: "connections", label: "连接模型" };
+    const key = state.apiKeys.find((item) => usableGatewayKey(item) && providers.includes(item.preset?.provider || "codex"));
+    if (!key) return { view: "keys", provider: providers[0], label: "创建 Gateway Key" };
+    if (state.gatewayStatusLoaded && !state.gatewayEnabled) return { view: "usage", label: "管理服务" };
+    return { key, label: "测试 Gateway Key" };
+  }
+
+  function renderDesktopOverview() {
+    if (!desktopWorkspace) return;
+    const host = $("#deskHostStatus");
+    const label = state.gatewayStatusLoaded ? (state.gatewayEnabled ? "Host 已开启" : "Host 已关闭")
+      : state.gatewayStatusUnavailable ? "Host 状态不可用" : "正在读取 Host";
+    if (host.textContent !== translateLocalized(label)) host.textContent = label;
+    host.dataset.tone = state.gatewayStatusLoaded && state.gatewayEnabled ? "ready" : "neutral";
+    $("#deskKeyCount").textContent = state.apiKeysLoaded ? formatTokenCount(state.apiKeys.filter(usableGatewayKey).length) : "—";
+    const summary = state.usageSummary;
+    if (summary) {
+      const external = gatewayUsageForCurrentFilter("all");
+      $("#deskCalls").textContent = formatTokenCount(external.tasks);
+      $("#deskTokens").textContent = formatTokenCount(external.total);
+    }
+    const next = desktopNextStep();
+    $("#deskNext span").textContent = next.label;
+    $("#deskNext").disabled = Boolean(next.provider && !state.modelCatalogLoaded);
+    quickConnect.renderGuide();
+    quickConnect.renderQuick();
+  }
+
+  function renderDesktopConnections() {
+    if (!desktopWorkspace) return;
+    const codex = state.codexReadiness;
+    const claude = state.claudeStatus;
+    const codexBusy = state.codingAgentConnectPending || state.readinessChecking;
+    const claudeBusy = elements.syncClaudeConnection.disabled;
+    for (const provider of ["codex", "claude"]) {
+      const ready = providerConnected(provider);
+      const models = ready && state.modelCatalogLoaded
+        ? state.modelCatalog.filter((model) => (model.provider || "codex") === provider) : [];
+      const failed = provider === "codex" ? codex?.modelSync === "failed" : claude?.ok === false;
+      let label = ready ? "已连接" : "未连接";
+      if (failed) label = "模型同步失败";
+      if (provider === "codex" && codex && !ready && codex.overall !== "login-required") label = "需要检查";
+      if (provider === "claude" && claude?.configured && !claude.modelCount && !failed) label = "等待同步";
+      const pending = provider === "codex" ? codexBusy || !codex : claudeBusy || !claude;
+      if (pending) label = state.codingAgentConnectPending && provider === "codex" ? "正在等待浏览器授权…" : "正在检测";
+      for (const badge of $$(`[data-provider-status="${provider}"]`)) {
+        badge.textContent = label;
+        badge.dataset.tone = pending ? "neutral" : failed ? "attention" : ready ? "ready" : "neutral";
+      }
+      $(`[data-route="${provider}"]`).dataset.ready = String(ready);
+      $(`[data-model-count="${provider}"]`).textContent = models.length || (pending || ready ? "—" : "0");
+      const list = $(`[data-model-list="${provider}"]`);
+      list.replaceChildren(...models.map((model) => {
+        const item = document.createElement("li");
+        const choose = document.createElement("button");
+        choose.type = "button";
+        choose.textContent = model.label;
+        choose.title = model.id;
+        choose.setAttribute("aria-label", model.label + " · " + translateLocalized("创建 Gateway Key"));
+        choose.addEventListener("click", () => openProviderKeys(provider, model.id));
+        item.append(choose);
+        return item;
+      }));
+      const details = list.closest("details");
+      if (!models.length) details.open = false;
+      details.querySelector("summary").setAttribute("aria-disabled", String(!models.length));
+      const create = $(`[data-create-for="${provider}"]`);
+      create.hidden = !models.length;
+      create.disabled = pending;
+    }
+    $("#deskProviderCount").textContent = ["codex", "claude"].filter(providerConnected).length + " / 2";
+    const codexAction = $("#deskCodexAction");
+    codexAction.disabled = codexBusy || !codex;
+    codexAction.textContent = providerConnected("codex") ? "同步模型" : codex && codex.overall !== "login-required" ? "重新检测" : "连接 ChatGPT";
+    $("#deskCancelLogin").hidden = !state.codingAgentConnectPending || typeof window.codexDesktop.cancelCodingAgentLogin !== "function";
+    $("#deskClaudeAction").disabled = claudeBusy || !claude;
+    $("#deskClaudeAction").textContent = claude?.configured ? "同步模型" : "连接 Claude";
+    $("#deskReplaceClaude").hidden = !claude?.configured;
+    $("#deskReplaceClaude").disabled = claudeBusy;
+    renderDesktopOverview();
+  }
+
+  function setClaudeEditor(open) {
+    $("#deskClaudeEditor").hidden = !open;
+    elements.claudeConnectionKey.required = open;
+    $("#deskReplaceClaude").setAttribute("aria-expanded", String(open));
+    if (!state.claudeStatus?.configured) $("#deskClaudeAction").setAttribute("aria-expanded", String(open));
+    else $("#deskClaudeAction").removeAttribute("aria-expanded");
+    if (open) elements.claudeConnectionKey.focus();
+    else elements.claudeConnectionKey.value = "";
+  }
+
+  function openProviderKeys(provider, modelId) {
+    navigateDesktop("keys");
+    clearRevealedApiKey();
+    elements.apiKeyProvider.value = provider;
+    populateApiKeyModelOptions(modelId);
+    syncApiKeyEffortOptions();
+    elements.apiKeyName.focus({ preventScroll: true });
+  }
+
+  function updateKeyTestSelection() {
+    const key = gatewayKeyById($("#deskTestKey").value);
+    const manual = key && !key.revealable && key.id !== state.revealedKeyId;
+    $("#deskManualKeyRow").hidden = !manual;
+    $("#deskManualKey").required = Boolean(manual);
+    $("#deskManualKey").value = "";
+    $("#deskTestModel").textContent = key ? [key.preset?.provider === "claude" ? "Claude" : "Codex", key.preset?.model].join(" · ") : "—";
+    $("#deskTestOutput").hidden = true;
+    $("#deskSendTest").disabled = !key || (state.gatewayStatusLoaded && !state.gatewayEnabled);
+    if (state.gatewayStatusLoaded && !state.gatewayEnabled) showKeyTestResult("Host 已关闭", "", "", "error");
+  }
+
+  function openKeyTest(keyId) {
+    const select = $("#deskTestKey");
+    select.replaceChildren(...state.apiKeys.filter(usableGatewayKey).map((key) => new Option(key.name, key.id)));
+    select.value = keyId;
+    if (!select.value) return;
+    $("#deskTestPrompt").value = translateLocalized("请只回复 OK。");
+    updateKeyTestSelection();
+    $("#deskTestDialog").showModal();
+    $("#deskTestPrompt").focus();
+  }
+
+  function showKeyTestResult(status, content, metrics, tone) {
+    $("#deskTestOutput").hidden = false;
+    $("#deskTestOutput").dataset.tone = tone;
+    $("#deskTestStatus").textContent = status;
+    $("#deskTestResponse").textContent = content;
+    $("#deskTestMetrics").textContent = metrics;
+  }
+
+  async function sendKeyTest(event) {
+    event.preventDefault();
+    const key = gatewayKeyById($("#deskTestKey").value);
+    const prompt = $("#deskTestPrompt").value.trim();
+    if (keyTestRequest) return;
+    if (!key || !usableGatewayKey(key)) {
+      showKeyTestResult("测试失败", translateLocalized("此 Gateway Key 已不可用。"), "", "error");
+      return;
+    }
+    if (!prompt) {
+      $("#deskTestPrompt").value = "";
+      $("#deskTestPrompt").reportValidity();
+      return;
+    }
+    const request = new AbortController();
+    const { signal } = request;
+    keyTestRequest = request;
+    $("#deskTestKey").disabled = true;
+    $("#deskSendTest").disabled = true;
+    showKeyTestResult("等待模型回复…", "", "", "pending");
+    try {
+      let secret = key.id === state.revealedKeyId ? state.revealedApiKey : $("#deskManualKey").value.trim();
+      if (!secret && key.revealable) {
+        const saved = await apiFetch(`/api-keys/${encodeURIComponent(key.id)}/secret`, { signal });
+        secret = saved?.key;
+      }
+      $("#deskManualKey").value = "";
+      const [prefix, suffix] = (key.maskedKey || "").split("…");
+      if (!secret || (suffix && (!secret.startsWith(prefix) || !secret.endsWith(suffix)))) {
+        throw new Error("请输入所选 Gateway Key 的完整密钥。");
+      }
+      const started = performance.now();
+      const reply = await apiFetch("/v1/chat/completions", {
+        root: true, method: "POST", credentials: "omit", redirect: "error", signal, timeout: 180_000,
+        headers: { Authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ model: key.preset.model, messages: [{ role: "user", content: prompt }] }),
+      });
+      if (signal.aborted) return;
+      const content = reply?.choices?.[0]?.message?.content;
+      if (typeof content !== "string" || !content.trim()) throw new Error("模型未返回文本回复。");
+      const metrics = [reply.model, formatGatewayLatency(performance.now() - started)];
+      if (Number.isFinite(reply.usage?.total_tokens)) metrics.push(`${formatTokenCount(reply.usage.total_tokens)} Token`);
+      showKeyTestResult("测试成功", content, metrics.join(" · "), "ready");
+    } catch (error) {
+      if (!signal.aborted) showKeyTestResult("测试失败", translateLocalized(error.message), error.status ? `HTTP ${error.status}` : "", "error");
+    } finally {
+      if (keyTestRequest === request) {
+        keyTestRequest = null;
+        $("#deskTestKey").disabled = false;
+        $("#deskSendTest").disabled = false;
+      }
+      void Promise.all([loadUsageDashboard({ quiet: true }), loadApiKeys({ quiet: true })]);
+    }
+  }
+
+  function initializeDesktopWorkspace() {
+    elements.apiGatewayPanel.dataset.deskPage = "keys";
+    elements.gatewayDashboard.dataset.deskPage = "usage";
+    $("#usageDashboard").dataset.deskPage = "usage";
+    elements.apiTestBench.dataset.deskPage = "bench";
+    $(".brand strong").textContent = "Agent Gateway";
+    $(".brand").addEventListener("click", (event) => { event.preventDefault(); navigateDesktop("home"); });
+    elements.sidebar.setAttribute("aria-label", "工作区");
+    elements.sidebarOpen.setAttribute("aria-label", "打开导航");
+    elements.sidebarClose.setAttribute("aria-label", "关闭");
+    $(".topbar h1").tabIndex = -1;
+    $(".sidebar-footer").prepend(elements.settingsButton);
+    $("#deskClaudeEditor").append(elements.claudeConnectionForm);
+    $("#deskDiagnostics").append(elements.codexReadinessPanel);
+    $("#apiGatewayTitle").textContent = "调用密钥";
+    $("#deskNext").nextElementSibling.textContent = "管理服务";
+    elements.generateApiKey.lastChild.textContent = "创建 Gateway Key";
+    $(".secure-chip", elements.apiGatewayPanel).hidden = true;
+    $("#usageDashboardTitle").textContent = "全部任务用量";
+    $("#gatewayDashboardTitle + p").textContent = "按 Gateway Key 查看请求、耗时和 Token。";
+    const example = $(".api-example-card");
+    const details = document.createElement("details");
+    details.className = "desk-example";
+    const summary = document.createElement("summary");
+    summary.textContent = "PowerShell 调用示例";
+    example.before(details);
+    details.append(summary, example);
+    $("#deskEndpoint").textContent = location.origin + "/v1";
+    $("#deskCopyEndpoint").addEventListener("click", () => void copyPlainText($("#deskEndpoint").textContent, "API 地址已复制。"));
+    for (const control of $$("[data-desk-view]")) control.addEventListener("click", () => navigateDesktop(control.dataset.deskView));
+    initializeSharingSetup();
+    quickConnect.initialize();
+    for (const control of $$("[data-create-for]")) control.addEventListener("click", () => openProviderKeys(control.dataset.createFor));
+    for (const control of $$(".desk-models summary")) control.addEventListener("click", (event) => {
+      if (control.getAttribute("aria-disabled") === "true") event.preventDefault();
+    });
+    $("#deskNext").addEventListener("click", () => {
+      const next = desktopNextStep();
+      if (next.key) openKeyTest(next.key.id);
+      else if (next.provider) openProviderKeys(next.provider);
+      else navigateDesktop(next.view);
+    });
+    $("#deskCodexAction").addEventListener("click", () => {
+      if (state.codexReadiness?.overall === "login-required") void connectChatGpt();
+      else void checkCodexReadiness();
+    });
+    $("#deskCancelLogin").addEventListener("click", () => elements.cancelCodexLogin.click());
+    $("#deskClaudeAction").addEventListener("click", () => {
+      if (state.claudeStatus?.configured) {
+        setClaudeEditor(false);
+        elements.claudeConnectionForm.requestSubmit();
+      } else setClaudeEditor($("#deskClaudeEditor").hidden);
+    });
+    $("#deskReplaceClaude").addEventListener("click", () => setClaudeEditor($("#deskClaudeEditor").hidden));
+    $("#deskSettingsConnections").addEventListener("click", () => {
+      closeSettingsDialog();
+      navigateDesktop("connections");
+      $("#deskClaudeAction").focus();
+    });
+    $("#deskTestNew").addEventListener("click", () => openKeyTest(state.revealedKeyId));
+    $("#deskQuickNew").addEventListener("click", () => quickConnect.openQuick(state.revealedKeyId));
+    $("#deskTestKey").addEventListener("change", updateKeyTestSelection);
+    $("#deskTestForm").addEventListener("submit", sendKeyTest);
+    $("#deskCloseTest").addEventListener("click", () => $("#deskTestDialog").close());
+    $("#deskTestDialog").addEventListener("close", () => {
+      keyTestRequest?.abort();
+      keyTestRequest = null;
+      $("#deskManualKey").value = "";
+      $("#deskTestKey").disabled = false;
+    });
+    navigateDesktop("home", { focus: false });
+    renderDesktopConnections();
   }
 
   function openSidebar() {
     document.body.classList.add("sidebar-visible");
     elements.sidebarOpen.setAttribute("aria-expanded", "true");
-    if (window.innerWidth <= 960) requestAnimationFrame(() => elements.newTaskButton.focus());
+    if (window.innerWidth <= 960) requestAnimationFrame(() => {
+      const firstControl = desktopWorkspace ? $(".desk-nav [aria-current]") : elements.platformAccountButton;
+      firstControl?.focus();
+    });
   }
 
   function closeSidebar() {
@@ -3280,7 +3123,7 @@
   }
 
   function effortDisplay(value) {
-    const labels = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Xhigh" };
+    const labels = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Xhigh", max: "Max" };
     return labels[String(value || "").toLowerCase()] || capitalize(value);
   }
 
@@ -3300,9 +3143,12 @@
 
   function populateApiKeyModelOptions(preferredId) {
     if (!elements.apiKeyModel) return;
-    const previous = preferredId || elements.apiKeyModel.value || resolveModelId(state.config.model);
+    const previous = preferredId || elements.apiKeyModel.value || selectedRunModel()?.id;
+    const claudeOption = elements.apiKeyProvider.querySelector('option[value="claude"]');
+    claudeOption.disabled = !state.modelCatalog.some((model) => model.provider === "claude");
+    if (claudeOption.disabled && elements.apiKeyProvider.value === "claude") elements.apiKeyProvider.value = "codex";
     elements.apiKeyModel.replaceChildren();
-    state.modelCatalog.forEach((model) => {
+    state.modelCatalog.filter((model) => (model.provider ?? "codex") === elements.apiKeyProvider.value).forEach((model) => {
       const option = document.createElement("option");
       option.value = model.id;
       option.textContent = model.label;
@@ -3310,6 +3156,73 @@
     });
     const available = [...elements.apiKeyModel.options].some((option) => option.value === previous);
     elements.apiKeyModel.value = available ? previous : (elements.apiKeyModel.options[0]?.value || "");
+  }
+
+  function modelEffortOptions(modelId, { forKey = false } = {}) {
+    const provider = forKey ? elements.apiKeyProvider.value : state.config.provider;
+    const model = state.modelCatalog.find((candidate) => (
+      (!provider || (candidate.provider ?? "codex") === provider)
+      && (candidate.id === modelId || candidate.label === modelId)
+    ));
+    const declared = Array.isArray(model?.efforts)
+      ? new Set(model.efforts.map((effort) => String(effort).trim().toLowerCase()))
+      : null;
+    if (declared?.size) {
+      return API_KEY_EFFORT_OPTIONS.filter((effort) => declared.has(effort.toLowerCase()));
+    }
+    const supportsMax = String(model?.id || modelId || "").toLowerCase().startsWith("gpt-5.6-")
+      || String(model?.label || modelId || "").startsWith("5.6 ");
+    return forKey && supportsMax ? [...EFFORT_OPTIONS, "Max"] : EFFORT_OPTIONS;
+  }
+
+  function selectedRunModel() {
+    const { provider, modelId, model } = state.config;
+    return state.modelCatalog.find((entry) => (
+      (!provider || (entry.provider ?? "codex") === provider)
+      && (modelId ? entry.id === modelId : entry.label === model || entry.id === model)
+    ));
+  }
+
+  function setRunModel(model) {
+    state.config.model = model.label;
+    state.config.provider = model.provider ?? "codex";
+    if (state.modelCatalogLoaded) state.config.modelId = model.id;
+    const efforts = modelEffortOptions(model.id);
+    if (!efforts.includes(state.config.effort)) {
+      state.config.effort = efforts.find((effort) => effort.toLowerCase() === model.defaultEffort)
+        ?? efforts[0]
+        ?? "High";
+    }
+  }
+
+  function fitConfigToModelCatalog() {
+    const model = selectedRunModel() ?? (state.savedModelPreference ? undefined : (
+      state.modelCatalog.find((entry) => entry.default) ?? state.modelCatalog[0]
+    ));
+    if (!model) return false;
+    setRunModel(model);
+    return true;
+  }
+
+  function syncApiKeyEffortOptions(preferredEffort = elements.apiKeyEffort?.value) {
+    if (!elements.apiKeyEffort) return;
+    const isClaude = elements.apiKeyProvider.value === "claude";
+    elements.apiKeyPermission.disabled = isClaude;
+    elements.apiKeySpeed.disabled = isClaude;
+    if (isClaude) {
+      elements.apiKeyPermission.value = "read-only";
+      elements.apiKeySpeed.value = "Standard";
+    }
+    const options = modelEffortOptions(elements.apiKeyModel.value, { forKey: true });
+    const previous = API_KEY_EFFORT_OPTIONS.includes(preferredEffort) ? preferredEffort : "High";
+    elements.apiKeyEffort.replaceChildren();
+    options.forEach((effort) => {
+      const option = document.createElement("option");
+      option.value = effort;
+      option.textContent = isClaude ? "Default" : effort;
+      elements.apiKeyEffort.append(option);
+    });
+    elements.apiKeyEffort.value = options.includes(previous) ? previous : (options.at(-1) || "High");
   }
 
   function updateApiExample() {
@@ -3336,15 +3249,18 @@
   }
 
   function syncApiKeyFormToCurrentConfig() {
-    populateApiKeyModelOptions(resolveModelId(state.config.model));
-    elements.apiKeyEffort.value = state.config.effort;
+    const model = selectedRunModel();
+    elements.apiKeyProvider.value = model?.provider ?? "codex";
+    populateApiKeyModelOptions(model?.id);
     elements.apiKeySpeed.value = state.config.speed;
     const permission = readPermission();
     elements.apiKeyPermission.value = permission === "read-only" ? "read-only" : "workspace-write";
+    syncApiKeyEffortOptions(state.config.effort);
     updateApiExample();
   }
 
   function clearRevealedApiKey() {
+    state.revealedKeyId = null;
     state.revealedApiKey = "";
     elements.apiKeySecret.value = "";
     elements.apiKeyReveal.hidden = true;
@@ -3352,7 +3268,6 @@
 
   function renderGatewayHostStatus() {
     const enabled = state.gatewayEnabled;
-    const activeKeyCount = state.apiKeys.filter((key) => key.active !== false && !key.revokedAt).length;
     elements.gatewayHostStatus.classList.toggle("online", enabled);
     elements.gatewayHostStatus.classList.toggle("offline", !enabled);
     elements.gatewayHostStatusText.textContent = state.gatewayStatusLoaded
@@ -3368,10 +3283,8 @@
     elements.gatewayDashboard.classList.toggle("gateway-offline", state.gatewayStatusLoaded && !enabled);
     elements.externalTaskEndpoint.closest(".gateway-endpoints")
       ?.setAttribute("aria-disabled", String(state.gatewayStatusLoaded && !enabled));
-    elements.apiAddress.textContent = state.gatewayStatusLoaded && !enabled
-      ? `${location.host || "127.0.0.1"} · Host 已关闭`
-      : `${location.host || "127.0.0.1"} · ${activeKeyCount} Keys`;
     renderGatewayMonitor();
+    renderSharingSetup();
   }
 
   function disarmGatewayHostToggle() {
@@ -3391,13 +3304,16 @@
         activeConnections: usageNumber(payload?.activeConnections, payload?.active_connections),
       };
       state.gatewayStatusLoaded = true;
+      state.gatewayStatusUnavailable = false;
       renderGatewayHostStatus();
     } catch (error) {
       state.gatewayStatusLoaded = false;
+      state.gatewayStatusUnavailable = true;
       elements.gatewayHostStatus.classList.remove("online");
       elements.gatewayHostStatus.classList.add("offline");
       elements.gatewayHostStatusText.textContent = "Host 状态不可用";
       elements.gatewayHostToggle.disabled = true;
+      renderDesktopOverview();
       if (!quiet) showToast(error.message || "无法读取 Host 状态。", "error");
     }
   }
@@ -3464,6 +3380,7 @@
     elements.apiKeyCount.textContent = state.apiKeys.length
       ? `${state.apiKeys.length} 个密钥`
       : "尚未创建访问密钥";
+    elements.openApiKeyAdvancedSettings.disabled = state.apiKeys.length === 0;
     renderGatewayHostStatus();
 
     if (!state.apiKeys.length) {
@@ -3471,6 +3388,7 @@
       empty.className = "api-key-empty";
       empty.textContent = "创建第一枚与模型配置绑定的 Gateway API Key";
       elements.apiKeyList.append(empty);
+      if (elements.apiKeyAdvancedDialog.open) renderApiKeyAdvancedSettings();
       return;
     }
 
@@ -3481,6 +3399,7 @@
       const identity = document.createElement("div");
       identity.className = "key-identity";
       const name = document.createElement("strong");
+      if (key.name) name.dataset.i18nIgnore = "";
       name.textContent = key.name || "未命名密钥";
       const masked = document.createElement("code");
       masked.textContent = `${key.maskedKey || "ccc_live_••••"}${key.createdAt ? ` · ${formatKeyDate(key.createdAt)}` : ""}`;
@@ -3490,11 +3409,21 @@
       usage.textContent = keyUsage.tasks
         ? `${keyUsage.tasks} 次累计调用 · ${formatTokenCount(keyUsage.total)} Token`
         : "重置后尚无调用";
-      identity.append(name, masked, usage);
+      const policy = document.createElement("span");
+      policy.className = "key-policy";
+      const policyParts = [];
+      if (Number.isFinite(Number(key.tokenLimit)) && Number(key.tokenLimit) > 0) {
+        policyParts.push(`Token 限额 ${formatTokenCount(key.tokensUsed)} / ${formatTokenCount(key.tokenLimit)}`);
+      }
+      if (key.expiresAt) policyParts.push(`销毁于 ${formatKeyDateTime(key.expiresAt)}`);
+      policy.textContent = policyParts.join(" · ");
+      policy.hidden = policyParts.length === 0;
+      identity.append(name, masked, usage, policy);
 
       const preset = document.createElement("div");
       preset.className = "key-preset";
       const values = [
+        key.preset?.provider === "claude" ? "Claude" : "Codex",
         key.preset?.modelLabel || key.preset?.model,
         effortDisplay(key.preset?.effort),
         capitalize(key.preset?.speed),
@@ -3511,8 +3440,32 @@
       action.className = "key-action";
       const status = document.createElement("span");
       status.className = "key-status";
-      status.textContent = "有效";
+      if (key.limitReached) {
+        status.classList.add("limit-reached");
+        status.textContent = "已达 Token 上限";
+      } else {
+        status.textContent = "有效";
+      }
       action.append(status);
+
+      if (desktopWorkspace) {
+        const testKey = document.createElement("button");
+        testKey.type = "button";
+        testKey.className = "desk-link key-test";
+        testKey.textContent = "测试此 Key";
+        testKey.disabled = !usableGatewayKey(key);
+        testKey.addEventListener("click", () => openKeyTest(key.id));
+        action.append(testKey);
+      }
+
+      const settings = document.createElement("button");
+      settings.type = "button";
+      settings.className = "key-settings";
+      settings.setAttribute("aria-label", "管理此 API Key");
+      settings.setAttribute("title", "管理此 API Key");
+      settings.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.3 2.8h3.4l.5 1.8c.5.2 1 .5 1.4.8l1.8-.5 1.7 2.9-1.3 1.3c.1.6.1 1.1 0 1.7l1.3 1.3-1.7 2.9-1.8-.5c-.4.4-.9.6-1.4.8l-.5 1.8H8.3l-.5-1.8c-.5-.2-1-.5-1.4-.8l-1.8.5-1.7-2.9 1.3-1.3a7 7 0 0 1 0-1.7L2.9 7.8l1.7-2.9 1.8.5c.4-.4.9-.6 1.4-.8l.5-1.8Z"/><circle cx="10" cy="10" r="2.2"/></svg>';
+      settings.addEventListener("click", () => void openApiKeyAdvancedSettings(key.id));
+      action.append(settings);
 
       const reveal = document.createElement("button");
       reveal.type = "button";
@@ -3550,14 +3503,196 @@
       row.append(identity, preset, action, secretPanel);
       elements.apiKeyList.append(row);
     });
+    if (elements.apiKeyAdvancedDialog.open) renderApiKeyAdvancedSettings();
+  }
+
+  function requireLocalTermsAcceptance() {
+    if (getStoredValue(LOCAL_TERMS_STORAGE_KEY) === LOCAL_TERMS_VERSION) return Promise.resolve();
+    const dialog = elements.localTermsDialog;
+    const consent = elements.localTermsConsent;
+    const accept = elements.acceptLocalTerms;
+    if (!dialog || !consent || !accept) return Promise.reject(new Error("Local terms confirmation is unavailable."));
+
+    $("#termsLanguage").onchange = (event) => setLanguage(event.target.value, { refresh: false });
+    consent.checked = false;
+    accept.disabled = true;
+    consent.onchange = () => { accept.disabled = !consent.checked; };
+
+    return new Promise((resolve) => {
+      const preventCancel = (event) => event.preventDefault();
+      dialog.addEventListener("cancel", preventCancel);
+      accept.onclick = () => {
+        if (!consent.checked) return;
+        setStoredValue(LOCAL_TERMS_STORAGE_KEY, LOCAL_TERMS_VERSION);
+        dialog.removeEventListener("cancel", preventCancel);
+        dialog.close();
+        resolve();
+      };
+      dialog.showModal();
+      consent.focus();
+    });
+  }
+
+  function formatKeyDateTime(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    return new Intl.DateTimeFormat(activeLocale(), {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+  }
+
+  function dateTimeLocalValue(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function selectedAdvancedApiKey() {
+    return state.apiKeys.find((key) => key.id === state.advancedApiKeyId) || null;
+  }
+
+  function renderApiKeyAdvancedSettings(preferredId = null) {
+    const previousId = preferredId || state.advancedApiKeyId || elements.apiKeyAdvancedSelect.value;
+    const selected = state.apiKeys.find((key) => key.id === previousId) || state.apiKeys[0] || null;
+    state.advancedApiKeyId = selected?.id || null;
+
+    elements.apiKeyAdvancedSelect.replaceChildren();
+    state.apiKeys.forEach((key) => {
+      const option = document.createElement("option");
+      option.value = key.id;
+      option.textContent = `${key.name || "未命名密钥"} · ${key.maskedKey || "ccc_live_••••"}`;
+      option.selected = key.id === state.advancedApiKeyId;
+      elements.apiKeyAdvancedSelect.append(option);
+    });
+
+    const disabled = !selected;
+    elements.apiKeyAdvancedSelect.disabled = disabled;
+    elements.apiKeyTokenLimit.disabled = disabled;
+    elements.apiKeyDisableAfter.disabled = disabled;
+    elements.apiKeyCustomExpiration.disabled = disabled;
+    elements.saveApiKeyAdvancedSettings.disabled = disabled;
+    if (!selected) {
+      elements.apiKeyTokenLimit.value = "";
+      elements.apiKeyDisableAfter.value = "never";
+      elements.apiKeyCustomExpirationRow.hidden = true;
+      elements.apiKeyCustomExpiration.value = "";
+      elements.apiKeyTokenLimitStatus.textContent = "尚未创建可管理的 API Key。";
+      elements.apiKeyExpirationStatus.textContent = "当前设置：永不销毁";
+      localizeSubtree(elements.apiKeyAdvancedDialog);
+      return;
+    }
+
+    elements.apiKeyTokenLimit.value = Number.isFinite(Number(selected.tokenLimit)) && Number(selected.tokenLimit) > 0
+      ? String(Math.round(Number(selected.tokenLimit)))
+      : "";
+    const tokensUsed = formatTokenCount(selected.tokensUsed);
+    if (Number.isFinite(Number(selected.tokenLimit)) && Number(selected.tokenLimit) > 0) {
+      elements.apiKeyTokenLimitStatus.textContent = `当前用量：${tokensUsed} / ${formatTokenCount(selected.tokenLimit)} Token`;
+    } else {
+      elements.apiKeyTokenLimitStatus.textContent = `当前用量：${tokensUsed} Token · 未设置上限`;
+    }
+    elements.apiKeyTokenLimitStatus.classList.toggle("limit-reached", Boolean(selected.limitReached));
+
+    if (selected.expiresAt) {
+      elements.apiKeyDisableAfter.value = "custom";
+      elements.apiKeyCustomExpirationRow.hidden = false;
+      elements.apiKeyCustomExpiration.value = dateTimeLocalValue(selected.expiresAt);
+      elements.apiKeyExpirationStatus.textContent = `当前设置：销毁于 ${formatKeyDateTime(selected.expiresAt)}`;
+    } else {
+      elements.apiKeyDisableAfter.value = "never";
+      elements.apiKeyCustomExpirationRow.hidden = true;
+      elements.apiKeyCustomExpiration.value = "";
+      elements.apiKeyExpirationStatus.textContent = "当前设置：永不销毁";
+    }
+    localizeSubtree(elements.apiKeyAdvancedDialog);
+  }
+
+  function updateAdvancedExpirationDraft() {
+    const custom = elements.apiKeyDisableAfter.value === "custom";
+    elements.apiKeyCustomExpirationRow.hidden = !custom;
+    if (custom && !elements.apiKeyCustomExpiration.value) {
+      elements.apiKeyCustomExpiration.value = dateTimeLocalValue(Date.now() + 24 * 60 * 60 * 1_000);
+    }
+  }
+
+  async function openApiKeyAdvancedSettings(keyId = null) {
+    if (!state.apiKeys.length) await loadApiKeys({ quiet: true });
+    if (!state.apiKeys.length) {
+      showToast("尚未创建可管理的 API Key。", "warning");
+      return;
+    }
+    renderApiKeyAdvancedSettings(keyId);
+    elements.apiKeyAdvancedDialog.showModal();
+  }
+
+  function closeApiKeyAdvancedSettings() {
+    if (elements.apiKeyAdvancedDialog.open) elements.apiKeyAdvancedDialog.close();
+  }
+
+  async function saveApiKeyAdvancedSettings(event) {
+    event.preventDefault();
+    const key = selectedAdvancedApiKey();
+    if (!key || elements.saveApiKeyAdvancedSettings.disabled) return;
+
+    const rawLimit = elements.apiKeyTokenLimit.value.trim();
+    const tokenLimit = rawLimit === "" ? null : Number(rawLimit);
+    if (tokenLimit !== null && (!Number.isSafeInteger(tokenLimit) || tokenLimit < 1 || tokenLimit > 1_000_000_000_000)) {
+      showToast("请输入有效的 Token 上限。", "error");
+      elements.apiKeyTokenLimit.focus();
+      return;
+    }
+
+    let expiresAt = null;
+    const disableAfter = elements.apiKeyDisableAfter.value;
+    if (disableAfter === "custom") {
+      const timestamp = new Date(elements.apiKeyCustomExpiration.value).getTime();
+      if (!Number.isFinite(timestamp) || timestamp <= Date.now()) {
+        showToast("请选择未来的销毁时间。", "error");
+        elements.apiKeyCustomExpiration.focus();
+        return;
+      }
+      expiresAt = new Date(timestamp).toISOString();
+    } else if (disableAfter !== "never") {
+      const seconds = Number(disableAfter);
+      if (!Number.isFinite(seconds) || seconds <= 0) {
+        showToast("请选择未来的销毁时间。", "error");
+        return;
+      }
+      expiresAt = new Date(Date.now() + seconds * 1_000).toISOString();
+    }
+
+    elements.saveApiKeyAdvancedSettings.disabled = true;
+    try {
+      await apiFetch(`/api-keys/${encodeURIComponent(key.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ tokenLimit, expiresAt }),
+      });
+      await loadApiKeys({ quiet: true });
+      closeApiKeyAdvancedSettings();
+      showToast("API Key 高级设置已保存。", "success");
+    } catch (error) {
+      showToast(error.message || "无法保存 API Key 高级设置。", "error", 6_000);
+    } finally {
+      elements.saveApiKeyAdvancedSettings.disabled = false;
+    }
   }
 
   async function loadApiKeys({ quiet = false } = {}) {
+    const request = ++state.keyListRequest;
     try {
       const payload = await apiFetch("/api-keys", { silent: quiet, timeout: 8_000 });
+      if (request !== state.keyListRequest) return;
       state.apiKeys = extractList(payload, ["apiKeys", "api_keys", "keys"]);
+      state.apiKeysLoaded = true;
+      if (desktopWorkspace && state.revealedKeyId && !gatewayKeyById(state.revealedKeyId)) clearRevealedApiKey();
       renderApiKeys();
     } catch (error) {
+      if (request !== state.keyListRequest) return;
       elements.apiKeyCount.textContent = "读取失败";
       elements.apiKeyList.replaceChildren();
       const empty = document.createElement("div");
@@ -3568,29 +3703,46 @@
     }
   }
 
+  async function issueKey(settings) {
+    const payload = await apiFetch("/api-keys", { method: "POST", body: JSON.stringify(settings) });
+    if (!payload?.key) throw new Error("服务端未返回新密钥。");
+    const { key: secret, ...record } = payload;
+    if (desktopWorkspace && record.id) {
+      state.apiKeys = [record, ...state.apiKeys.filter((item) => item.id !== record.id)];
+    }
+    clearRevealedApiKey();
+    state.revealedKeyId = record.id;
+    state.revealedApiKey = secret;
+    await loadApiKeys({ quiet: true });
+    return record;
+  }
+
   async function createApiKey(event) {
     event.preventDefault();
     if (elements.generateApiKey.disabled) return;
     elements.generateApiKey.disabled = true;
     try {
-      const payload = await apiFetch("/api-keys", {
-        method: "POST",
-        body: JSON.stringify({
-          name: elements.apiKeyName.value.trim() || undefined,
-          model: elements.apiKeyModel.value,
-          effort: elements.apiKeyEffort.value.toLowerCase(),
-          speed: elements.apiKeySpeed.value.toLowerCase(),
-          permission: elements.apiKeyPermission.value,
-        }),
+      const record = await issueKey({
+        name: elements.apiKeyName.value.trim() || undefined,
+        provider: elements.apiKeyProvider.value,
+        model: elements.apiKeyModel.value,
+        effort: elements.apiKeyEffort.value.toLowerCase(),
+        speed: elements.apiKeySpeed.value.toLowerCase(),
+        permission: elements.apiKeyPermission.value,
       });
-      if (!payload?.key) throw new Error("服务端未返回新密钥。");
-      state.revealedApiKey = payload.key;
-      elements.apiKeySecret.value = payload.key;
+      elements.apiKeySecret.value = state.revealedApiKey;
       elements.apiKeyReveal.hidden = false;
       elements.apiKeyName.value = "";
-      await loadApiKeys({ quiet: true });
-      elements.apiKeySecret.focus();
-      elements.apiKeySecret.select();
+      if (sharingSetup.creatingKey && $(".desk-nav [aria-current]")?.dataset.deskView === "keys") {
+        sharingSetup.creatingKey = false;
+        sharingSetup.keyId = record.id;
+        $("#deskShareBackToGuide").hidden = true;
+        navigateDesktop("share");
+        $("#deskShareKey").focus();
+      } else {
+        elements.apiKeySecret.focus();
+        elements.apiKeySecret.select();
+      }
       showToast("API Key 已生成并安全保存，可随时点击眼睛查看。", "success", 6_000);
     } catch (error) {
       showToast(error.message || "API Key 生成失败。", "error", 6_000);
@@ -3654,6 +3806,7 @@
   }
 
   function focusApiKeyPanel() {
+    if (desktopWorkspace) navigateDesktop("keys");
     syncApiKeyFormToCurrentConfig();
     toggleModelPopover(false);
     closeSidebar();
@@ -3662,6 +3815,399 @@
     requestAnimationFrame(() => elements.apiGatewayPanel.classList.add("attention"));
     window.setTimeout(() => elements.apiGatewayPanel.classList.remove("attention"), 1_100);
     void loadApiKeys({ quiet: true });
+  }
+
+  function accountInitials(user) {
+    const value = String(user?.displayName || user?.email || "?").trim();
+    return (value[0] || "?").toUpperCase();
+  }
+
+  function platformOnlineVerified(account = state.platformAccount) {
+    return account?.signedIn === true && account?.online === true && account?.verification?.ok === true;
+  }
+
+  function renderPlatformAccount() {
+    if (!elements.platformAccountButton) return;
+    const account = state.platformAccount || {};
+    const signedIn = account.signedIn === true;
+    const online = platformOnlineVerified(account);
+    const user = account.user || {};
+    const initials = accountInitials(user);
+
+    elements.platformAccountButton.classList.toggle("signed-out", !signedIn);
+    elements.platformAccountButton.classList.toggle("signed-in", signedIn);
+    elements.platformAccountButton.classList.toggle("online", online);
+    elements.platformAccountAvatar.textContent = initials;
+    elements.platformAccountName.textContent = signedIn ? (user.displayName || user.email) : "未登录";
+    elements.platformAccountEmail.textContent = signedIn
+      ? (online ? "Online Host 已启用" : user.email)
+      : "登录平台以启用 Online Host";
+
+    elements.platformSignedOutView.hidden = signedIn;
+    elements.platformSignedInView.hidden = !signedIn;
+    elements.platformProfileAvatar.textContent = initials;
+    elements.platformProfileName.textContent = user.displayName || user.email || "—";
+    elements.platformProfileEmail.textContent = user.email || "—";
+    const localHomepageUrl = DEFAULT_PLATFORM_LOCAL_HOMEPAGE_URL;
+    const selfHosted = account.platformScope === "lan" || account.platformScope === "public";
+    const publicHomepageUrl = account.homepageUrl || (selfHosted ? account.platformUrl : DEFAULT_PLATFORM_PUBLIC_HOMEPAGE_URL);
+    elements.platformLocalHomepageUrl.querySelector("code").textContent = localHomepageUrl;
+    elements.platformLocalHomepageUrl.title = localHomepageUrl;
+    elements.platformPublicHomepageUrl.querySelector("code").textContent = publicHomepageUrl;
+    elements.platformPublicHomepageUrl.title = publicHomepageUrl;
+    elements.platformPublicHomepageUrl.querySelector("span").textContent = selfHosted ? "公司平台首页" : "公网首页";
+    elements.platformPublicHomepageUrl.setAttribute("aria-label", selfHosted ? "公司平台首页" : "打开公网首页");
+    elements.platformProfileStatus.classList.toggle("online", online);
+    elements.platformProfileStatus.classList.toggle("offline", !online);
+    elements.platformProfileStatus.querySelector("span:last-child").textContent = online
+      ? "Online Host 已启用"
+      : state.platformAccountPending ? "正在验证 Online Host…" : "已登录";
+    elements.platformHostUrl.textContent = online ? account.host.openAiBaseUrl : "尚未启用";
+    const hostFailure = account.verification?.ok === false
+      ? account.verification
+      : account.error ? { error: account.error } : null;
+    elements.platformHostError.hidden = !hostFailure;
+    elements.platformHostError.textContent = hostFailure ? onlineHostFailureMessage(hostFailure) : "";
+    elements.platformProfileOnlineButton.textContent = online ? "关闭 Online Host" : "启用 Online Host";
+    elements.platformProfileOnlineButton.disabled = state.platformAccountPending;
+    elements.platformLogoutButton.disabled = state.platformAccountPending;
+    elements.platformBrowserLoginButton.disabled = state.platformAccountPending;
+
+    [elements.platformOnlineHostButton, elements.shareOnlineButton].forEach((button) => {
+      if (!button) return;
+      button.disabled = state.platformAccountPending;
+      button.classList.toggle("online", online);
+      button.setAttribute("aria-pressed", String(online));
+    });
+    if (elements.platformOnlineHostButton) elements.platformOnlineHostButton.textContent = sharingAvailable ? "共享 API" : "Online Host";
+    if (elements.shareOnlineButton) elements.shareOnlineButton.textContent = sharingAvailable ? "共享 API" : online ? "Stop sharing" : "Share online";
+    if (sharingAvailable) {
+      elements.platformProfileOnlineButton.hidden = true;
+      elements.platformOnlineHostButton.removeAttribute("aria-pressed");
+      elements.shareOnlineButton.removeAttribute("aria-pressed");
+    }
+    renderOpenAiHostEndpoint();
+    renderSharingSetup();
+  }
+
+  async function openPlatformAccountDialog() {
+    if (!elements.platformAccountDialog.open) elements.platformAccountDialog.showModal();
+    if (state.platformAccountPending) return;
+    state.platformAccountPending = true;
+    state.platformAccount = { ...(state.platformAccount || {}), online: false, verification: null };
+    renderPlatformAccount();
+    try {
+      await refreshPlatformAccount({ quiet: false });
+    } finally {
+      state.platformAccountPending = false;
+      renderPlatformAccount();
+      requestAnimationFrame(() => {
+        if (state.platformAccount?.signedIn) elements.platformProfileOnlineButton.focus();
+        else elements.platformBrowserLoginButton.focus();
+      });
+    }
+  }
+
+  function closePlatformAccountDialog() {
+    if (elements.platformAccountDialog.open) elements.platformAccountDialog.close();
+  }
+
+  async function openPlatformPortal() {
+    const platformUrl = state.platformAccount?.platformUrl || DEFAULT_PLATFORM_URL;
+    try {
+      if (window.codexDesktop?.openExternal) {
+        await window.codexDesktop.openExternal(platformUrl);
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = platformUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.click();
+    } catch (error) {
+      showToast(error?.message || "无法完成浏览器授权。", "error");
+    }
+  }
+
+  async function openPlatformHomepage(homepageUrl) {
+    const targetUrl = homepageUrl || elements.platformPublicHomepageUrl.querySelector("code").textContent;
+    try {
+      if (window.codexDesktop?.openExternal) {
+        await window.codexDesktop.openExternal(targetUrl);
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = targetUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.click();
+    } catch (error) {
+      showToast(error?.message || "无法打开平台首页。", "error");
+    }
+  }
+
+  async function refreshPlatformAccount({ quiet = false } = {}) {
+    const desktop = window.codexDesktop;
+    if (!desktop?.getPlatformAccount) {
+      state.platformAccount = { signedIn: false, online: false, user: null, host: null };
+      renderPlatformAccount();
+      return state.platformAccount;
+    }
+    try {
+      state.platformAccount = await desktop.getPlatformAccount();
+      if (state.platformAccount?.error && !quiet) {
+        showToast(sharingFailure(state.platformAccount.error, onlineHostFailureMessage(state.platformAccount.verification)), "error", 8_000);
+      }
+    } catch (error) {
+      state.platformAccount = {
+        ...(state.platformAccount || {}),
+        error: { message: error?.message || "连接平台失败。请确认本地 Platform 正在运行。" },
+      };
+      if (!quiet) showToast("连接平台失败。请确认本地 Platform 正在运行。", "error", 7_000);
+    }
+    renderPlatformAccount();
+    return state.platformAccount;
+  }
+
+  async function loginWithPlatformBrowser() {
+    if (state.platformAccountPending) return;
+    const desktop = window.codexDesktop;
+    if (!desktop?.platformBrowserLogin) {
+      elements.platformAuthError.textContent = "仅桌面应用支持平台登录。";
+      elements.platformAuthError.hidden = false;
+      return;
+    }
+    state.platformAccountPending = true;
+    elements.platformAuthError.hidden = true;
+    elements.platformBrowserLoginButton.querySelector("span").textContent = "正在等待浏览器授权…";
+    renderPlatformAccount();
+    try {
+      state.platformAccount = await desktop.platformBrowserLogin();
+      showToast("浏览器授权成功。", "success");
+    } catch (error) {
+      elements.platformAuthError.textContent = error?.message || "无法完成浏览器授权。";
+      elements.platformAuthError.hidden = false;
+    } finally {
+      state.platformAccountPending = false;
+      elements.platformBrowserLoginButton.querySelector("span").textContent = "前往 Platform 登录";
+      renderPlatformAccount();
+    }
+  }
+
+  async function setPlatformOnline(requested) {
+    if (state.platformAccountPending) return;
+    if (!state.platformAccount?.signedIn) {
+      openPlatformAccountDialog();
+      showToast("请先登录平台。", "warning", 5_000);
+      return;
+    }
+    const desktop = window.codexDesktop;
+    if (!desktop?.setPlatformHostEnabled) return;
+    const enabled = typeof requested === "boolean" ? requested : !platformOnlineVerified();
+    sharingSetup.statusRequest += 1;
+    state.platformAccountPending = true;
+    renderPlatformAccount();
+    try {
+      const nextAccount = await desktop.setPlatformHostEnabled(enabled);
+      state.platformAccount = nextAccount;
+      if (nextAccount?.error || (enabled && !platformOnlineVerified(nextAccount))) {
+        state.openAiHostMode = "local";
+        state.onlineHostCheck = nextAccount?.verification || {
+          ok: false,
+          error: nextAccount?.error || { code: "ONLINE_HOST_CHECK_FAILED", message: "公网 Host 检查失败。" },
+        };
+        showToast(sharingFailure(nextAccount?.error, onlineHostFailureMessage(state.onlineHostCheck)), "error", 8_000);
+        return;
+      }
+      sharingSetup.mode = null;
+      state.openAiHostMode = enabled ? "online" : "local";
+      state.onlineHostCheck = enabled ? nextAccount.verification : null;
+      const message = sharingSetup.operation === "sharing"
+        ? (enabled ? "共享已就绪" : "已停止共享。")
+        : (enabled ? "Online Host 已通过平台启用。" : "Online Host 已关闭。");
+      showToast(message, "success");
+    } catch (error) {
+      state.platformAccount = { ...state.platformAccount, online: false, verification: null, error };
+      showToast(error?.message || "连接平台失败。请确认本地 Platform 正在运行。", "error", 8_000);
+    } finally {
+      state.platformAccountPending = false;
+      renderPlatformAccount();
+      await refreshDesktopSharing();
+    }
+  }
+
+  async function logoutPlatformAccount() {
+    if (state.platformAccountPending || !window.codexDesktop?.platformLogout) return;
+    state.platformAccountPending = true;
+    renderPlatformAccount();
+    try {
+      state.platformAccount = await window.codexDesktop.platformLogout();
+      state.openAiHostMode = "local";
+      closePlatformAccountDialog();
+      sharingSetup.mode = null;
+      showToast("已退出平台账号。", "success");
+    } catch (error) {
+      showToast(error?.message || "无法退出平台账号。", "error");
+    } finally {
+      state.platformAccountPending = false;
+      renderPlatformAccount();
+      await refreshDesktopSharing();
+    }
+  }
+
+  function renderOpenAiHostEndpoint() {
+    if (!elements.openAiHostEndpoint || !elements.openAiHostViewToggle || !elements.openAiHostViewLabel) return;
+    const sharedBaseUrl = platformOnlineVerified()
+      ? state.platformAccount.verification.baseUrl || state.platformAccount.host.openAiBaseUrl : "";
+    const showingOnline = state.openAiHostMode === "online";
+    const lan = state.platformAccount.platformScope === "lan";
+    const localBaseUrl = `${location.origin}/v1`;
+    const endpoint = showingOnline ? (sharedBaseUrl || (lan ? "尚未共享" : "公网 Host 未开启")) : localBaseUrl;
+    elements.openAiHostEndpoint.textContent = endpoint;
+    elements.openAiHostEndpoint.title = endpoint;
+    elements.openAiHostViewToggle.classList.toggle("local", !showingOnline);
+    elements.openAiHostViewToggle.classList.toggle("online", showingOnline && Boolean(sharedBaseUrl));
+    elements.openAiHostViewToggle.classList.toggle("unavailable", showingOnline && !sharedBaseUrl);
+    elements.openAiHostViewToggle.setAttribute("aria-pressed", String(showingOnline));
+    const actionLabel = showingOnline ? "切换到本地 Host" : lan ? "查看内网 Host" : "查看公网 Host";
+    elements.openAiHostViewToggle.setAttribute("aria-label", actionLabel);
+    elements.openAiHostViewToggle.setAttribute("title", actionLabel);
+    elements.openAiHostViewLabel.textContent = showingOnline
+      ? (sharedBaseUrl ? (lan ? "内网 Host" : "公网 Host") : (lan ? "尚未共享" : "公网未开启"))
+      : "本地 Host";
+    renderOnlineHostCheck();
+  }
+
+  function onlineHostFailureMessage(result) {
+    if (state.language === "zh") return result?.error?.message || "公网 Host 检查失败。";
+    const messages = {
+      DESKTOP_SERVER_OFFLINE: "The local API is not running.",
+      ONLINE_HOST_PROVIDER_UNKNOWN: "The selected Public Host provider is unknown.",
+      ONLINE_HOST_INACTIVE: "The Public Host is not enabled.",
+      ONLINE_HOST_NOT_PUBLIC: "The platform returned only a local development address. Deploy the platform with a public HTTPS domain first.",
+      ONLINE_HOST_PUBLIC_DNS_FAILED: "Public DNS did not return a routable address.",
+      ONLINE_HOST_PUBLIC_TLS_FAILED: "The real public TLS handshake failed.",
+      OPENAI_ROUTE_PUBLIC_TLS_FAILED: "The public TLS route became unstable during verification.",
+      ONLINE_HOST_TIMEOUT: "The public request timed out.",
+      ONLINE_HOST_UNREACHABLE: "The Public Host is unreachable.",
+      OPENAI_ROUTE_TIMEOUT: "The compatible API route timed out.",
+      OPENAI_ROUTE_UNREACHABLE: "The compatible API route is unreachable.",
+      ONLINE_HOST_NOT_ALLOWED: "The public hostname is not in the local Host allowlist.",
+      ONLINE_HOST_HEALTH_FAILED: "The public health endpoint returned an unexpected response.",
+      ONLINE_HOST_AUTH_BYPASSED: "The public API accepted a request without a Gateway key.",
+      ONLINE_HOST_AUTH_INVALID: "The public API authentication response is incompatible.",
+      ONLINE_HOST_REQUEST_ID_MISSING: "The public API response did not include a valid Request ID.",
+    };
+    return messages[result?.error?.code] || "Public Host check failed.";
+  }
+
+  function renderOnlineHostCheck() {
+    if (!elements.openAiHostCheck || !elements.openAiHostCheckLabel || !elements.openAiHostCheckStatus) return;
+    const result = state.onlineHostCheck;
+    const lan = state.platformAccount.platformScope === "lan";
+    const supported = typeof window.codexDesktop?.checkOnlineHost === "function";
+    elements.openAiHostCheck.disabled = state.onlineHostCheckPending || !supported;
+    elements.openAiHostCheck.classList.toggle("pending", state.onlineHostCheckPending);
+    elements.openAiHostCheck.classList.toggle("success", !state.onlineHostCheckPending && result?.ok === true);
+    elements.openAiHostCheck.classList.toggle("failed", !state.onlineHostCheckPending && result?.ok === false);
+
+    const buttonLabel = state.onlineHostCheckPending
+      ? (state.language !== "zh" ? "Checking…" : "检查中…")
+      : result
+        ? (state.language !== "zh" ? "Check again" : "再次检查")
+        : lan ? "检测内网连接" : (state.language !== "zh" ? "Check online" : "检查公网");
+    elements.openAiHostCheckLabel.textContent = buttonLabel;
+    const actionLabel = supported
+      ? lan ? "检测内网连接" : (state.language !== "zh" ? "Check Public Host" : "检查公网 Host")
+      : (state.language !== "zh" ? "Public Host checks are available only in the desktop app." : "仅桌面应用可以检查公网 Host。");
+    elements.openAiHostCheck.setAttribute("aria-label", actionLabel);
+    elements.openAiHostCheck.setAttribute("title", actionLabel);
+
+    if (state.onlineHostCheckPending) {
+      elements.openAiHostCheckStatus.hidden = false;
+      elements.openAiHostCheckStatus.className = "online-host-check-status";
+      elements.openAiHostCheckStatus.textContent = state.language !== "zh"
+        ? "Checking the Public Host through its external address…"
+        : "正在从外部地址检查公网 Host…";
+      return;
+    }
+    if (!result) {
+      elements.openAiHostCheckStatus.hidden = true;
+      elements.openAiHostCheckStatus.textContent = "";
+      elements.openAiHostCheckStatus.className = "online-host-check-status";
+      return;
+    }
+
+    elements.openAiHostCheckStatus.hidden = false;
+    elements.openAiHostCheckStatus.className = `online-host-check-status ${result.ok ? "success" : "failed"}`;
+    if (result.ok) {
+      const provider = result.providerLabel || result.providerId;
+      elements.openAiHostCheckStatus.textContent = state.language !== "zh"
+        ? `Online · ${provider} · ${result.latencyMs} ms · platform route, authentication, and Request ID verified`
+        : `已在线 · ${provider} · ${result.latencyMs} ms · 平台路由、鉴权与 Request ID 正常`;
+      return;
+    }
+    const failure = onlineHostFailureMessage(result);
+    elements.openAiHostCheckStatus.textContent = state.language !== "zh" ? `Failed · ${failure}` : `失败 · ${failure}`;
+  }
+
+  async function runOnlineHostCheck({ quiet = false } = {}) {
+    const desktop = window.codexDesktop;
+    if (state.onlineHostCheckPending || state.platformAccountPending) return;
+    if (!desktop?.checkOnlineHost) {
+      if (!quiet) showToast("仅桌面应用可以检查公网 Host。", "warning", 5_000);
+      return;
+    }
+    state.onlineHostCheckPending = true;
+    state.onlineHostCheck = null;
+    renderOpenAiHostEndpoint();
+    try {
+      const providerId = "coding-agent-platform";
+      const result = await desktop.checkOnlineHost(providerId);
+      state.onlineHostCheck = result;
+      if (result?.ok && result?.baseUrl && result.providerId === "coding-agent-platform") {
+        state.openAiHostMode = "online";
+      } else if (result?.providerId === "coding-agent-platform") {
+        state.openAiHostMode = "local";
+        state.platformAccount = await desktop.getPlatformAccount();
+        renderPlatformAccount();
+      }
+      if (!quiet) {
+        showToast(result?.ok ? "公网 Host 检查成功。" : onlineHostFailureMessage(result),
+          result?.ok ? "success" : "error", result?.ok ? 5_000 : 8_000);
+      }
+    } catch (error) {
+      state.onlineHostCheck = {
+        ok: false,
+        error: { code: "ONLINE_HOST_CHECK_FAILED", message: error?.message || "公网 Host 检查失败。" },
+      };
+      if (!quiet) showToast(error?.message || "公网 Host 检查失败。", "error", 8_000);
+    } finally {
+      state.onlineHostCheckPending = false;
+      renderOpenAiHostEndpoint();
+    }
+  }
+
+  async function toggleOpenAiHostView() {
+    const showingOnline = state.openAiHostMode === "online";
+    if (showingOnline) {
+      state.openAiHostMode = "local";
+      renderOpenAiHostEndpoint();
+      return;
+    }
+    if (!state.platformAccount?.signedIn) {
+      showToast("请先登录平台。", "warning", 5_000);
+      void openPlatformAccountDialog();
+      return;
+    }
+    const account = await refreshPlatformAccount({ quiet: false });
+    if (account?.online === true && account?.verification?.ok === true) {
+      state.openAiHostMode = "online";
+    } else {
+      state.openAiHostMode = "local";
+      showToast(onlineHostFailureMessage(account?.verification), "error", 8_000);
+    }
+    renderOpenAiHostEndpoint();
   }
 
   function setReleaseStatus(text, tone = "idle") {
@@ -3683,8 +4229,137 @@
     });
   }
 
+  function desktopUpdateErrorMessage(update) {
+    const code = update?.lastError?.code;
+    if (code === "UPDATE_TASKS_ACTIVE") return "仍有 Agent 任务正在运行；请完成或取消任务后再安装。";
+    if (code === "UPDATE_INTEGRITY_FAILED") return "更新文件安全校验失败，未执行安装。";
+    if (code === "UPDATE_NETWORK_FAILED") return "无法连接更新服务，请检查网络后重试。";
+    return "更新操作失败。";
+  }
+
+  function renderUpdateCheckCard(update) {
+    if (!elements.checkDesktopUpdates || !elements.checkDesktopUpdatesTitle || !elements.checkDesktopUpdatesDescription) return;
+    const status = String(update?.status || "idle");
+    let title = "检查更新";
+    let description = "连接 GitHub Releases，不会上传项目数据";
+    if (status === "checking") title = "正在检查 GitHub 更新…";
+    else if (status === "not-available") {
+      title = "当前已是最新版本。";
+      if (update?.currentVersion) description = `v${update.currentVersion}`;
+    } else if (status === "available") {
+      title = "发现可用的新版本。";
+      if (update?.latestVersion) description = `v${update.latestVersion}`;
+    } else if (status === "error") title = desktopUpdateErrorMessage(update);
+    elements.checkDesktopUpdates.dataset.updateStatus = status;
+    elements.checkDesktopUpdates.setAttribute("aria-busy", String(status === "checking"));
+    elements.checkDesktopUpdatesTitle.textContent = title;
+    elements.checkDesktopUpdatesDescription.textContent = description;
+  }
+
+  function renderDesktopUpdate(update = state.desktopUpdate) {
+    if (!update || typeof update !== "object") return;
+    state.desktopUpdate = update;
+    state.releaseUrl = update.releaseUrl || null;
+    const status = String(update.status || "idle");
+    renderUpdateCheckCard(update);
+    const percent = Math.max(0, Math.min(100, Number(update.progress?.percent) || 0));
+    const downloading = status === "downloading";
+    elements.releaseDownloadProgress.hidden = !downloading;
+    elements.releaseDownloadProgress.setAttribute("aria-valuenow", String(Math.round(percent)));
+    elements.releaseDownloadProgressBar.style.width = `${percent}%`;
+
+    let showAction = false;
+    let actionLabel = "查看新版本";
+    if (status === "available") {
+      showAction = Boolean(update.releaseUrl || update.canDownload);
+      actionLabel = update.canDownload
+        ? (update.mode === "portable" ? "下载新版 Portable" : "下载更新")
+        : "查看新版本";
+    } else if (status === "downloaded") {
+      showAction = Boolean(update.canInstall);
+      actionLabel = update.mode === "portable" ? "启动新版 Portable" : "立即重启并安装";
+    } else if (status === "error" && update.releaseUrl) {
+      showAction = true;
+    }
+    elements.openDesktopRelease.hidden = !showAction;
+    elements.releaseActionLabel.textContent = actionLabel;
+    elements.availableReleaseVersion.textContent = update.latestVersion
+      ? `版本 ${update.latestVersion}${downloading ? ` · ${Math.round(percent)}%` : ""}`
+      : "打开 GitHub Release 页面";
+
+    if (status === "checking") setReleaseStatus("正在检查 GitHub 更新…", "checking");
+    else if (status === "available") setReleaseStatus("发现可用的新版本。", "warning");
+    else if (status === "not-available") setReleaseStatus("当前已是最新版本。", "success");
+    else if (status === "downloading") setReleaseStatus("正在下载更新…", "checking");
+    else if (status === "downloaded") {
+      setReleaseStatus(update.mode === "portable" ? "新版 Portable 已下载，可以启动。" : "更新已下载，可以重启安装。", "success");
+    } else if (status === "installing") {
+      setReleaseStatus(update.mode === "portable" ? "正在启动新版 Portable…" : "正在重启并安装更新…", "checking");
+    } else if (status === "error") {
+      setReleaseStatus(desktopUpdateErrorMessage(update), "error");
+    } else setReleaseStatus("设置工具已就绪", "success");
+  }
+
   function openSettingsDialog() {
     if (!elements.settingsDialog.open) elements.settingsDialog.showModal();
+    void refreshPlatformAccount({ quiet: true });
+  }
+
+  function renderClaudeConnection(status = {}) {
+    state.claudeStatus = status;
+    elements.claudeConnectionStatus.textContent = status.modelCount ? "Claude 模型已同步"
+      : status.configured ? "Claude API Key 已配置" : "Claude 未连接";
+    elements.syncClaudeConnection.textContent = status.configured ? "同步 Claude 模型" : "连接 Claude";
+    renderDesktopConnections();
+  }
+
+  async function loadClaudeConnectionStatus() {
+    if (!window.codexDesktop?.getClaudeStatus) return;
+    elements.claudeConnectionSettings.hidden = false;
+    try {
+      const status = await window.codexDesktop.getClaudeStatus();
+      renderClaudeConnection(status);
+      if (desktopWorkspace && status.ok === false && status.message) {
+        $("#deskClaudeError").textContent = status.message;
+        $("#deskClaudeError").hidden = false;
+      }
+      if (status.modelCount) await loadModels();
+    } catch {
+      renderClaudeConnection({ ok: false });
+    }
+  }
+
+  async function syncClaudeConnection(event) {
+    event.preventDefault();
+    if (!window.codexDesktop?.syncClaudeModels || elements.syncClaudeConnection.disabled) return;
+    const key = elements.claudeConnectionKey.value.trim() || undefined;
+    elements.claudeConnectionKey.value = "";
+    elements.syncClaudeConnection.disabled = true;
+    if (desktopWorkspace) $("#deskClaudeError").hidden = true;
+    renderDesktopConnections();
+    try {
+      const status = await window.codexDesktop.syncClaudeModels(key);
+      renderClaudeConnection(status);
+      if (!status.ok) throw new Error(status.message);
+      if (!status.configured) {
+        if (desktopWorkspace) setClaudeEditor(true);
+        showToast("请输入 Claude Console API Key。", "warning");
+        return;
+      }
+      await loadModels();
+      if (desktopWorkspace) setClaudeEditor(false);
+      showToast("Claude API Key 已验证，模型已同步。", "success");
+    } catch (error) {
+      if (desktopWorkspace) {
+        $("#deskClaudeError").textContent = error.message || "无法同步 Claude 模型，请检查网络和 API Key。";
+        $("#deskClaudeError").hidden = false;
+        if (!$("#deskClaudeEditor").hidden) elements.claudeConnectionKey.focus();
+      }
+      showToast(error.message || "无法同步 Claude 模型，请检查网络和 API Key。", "error");
+    } finally {
+      elements.syncClaudeConnection.disabled = false;
+      renderDesktopConnections();
+    }
   }
 
   function closeSettingsDialog() {
@@ -3694,28 +4369,57 @@
   async function checkDesktopUpdates() {
     if (state.releaseActionPending || !state.releaseToolsAvailable) return;
     setReleaseBusy(true);
-    setReleaseStatus("正在检查 GitHub 更新…", "checking");
+    renderDesktopUpdate({ ...state.desktopUpdate, status: "checking", lastError: null, progress: null });
     try {
       const result = await window.codexDesktop.checkForUpdates();
-      const available = Boolean(result?.available && result?.releaseUrl && result?.latestVersion);
-      state.releaseUrl = available ? result.releaseUrl : null;
-      elements.openDesktopRelease.hidden = !available;
-      elements.availableReleaseVersion.textContent = available
-        ? `版本 ${result.latestVersion}`
-        : "打开 GitHub Release 页面";
-      setReleaseStatus(available ? "发现可用的新版本。" : "当前已是最新版本。", available ? "warning" : "success");
+      renderDesktopUpdate(result);
+      if (result?.status === "not-available") showToast("当前已是最新版本。", "success", 5_000);
+      else if (result?.status === "available") showToast("发现可用的新版本。", "success", 6_000);
     } catch (error) {
-      state.releaseUrl = null;
-      elements.openDesktopRelease.hidden = true;
-      setReleaseStatus("更新检查失败。", "error");
-      showToast(error?.message || "更新检查失败。", "error", 6_000);
+      let latestState = null;
+      try {
+        latestState = await window.codexDesktop.getUpdateState();
+      } catch {
+        // The renderer still provides an explicit failure state below.
+      }
+      const failureState = latestState?.status === "error"
+        ? latestState
+        : { ...state.desktopUpdate, status: "error", lastError: { code: error?.code || "UPDATE_FAILED" } };
+      renderDesktopUpdate(failureState);
+      showToast(desktopUpdateErrorMessage(failureState), "error", 6_000);
     } finally {
       setReleaseBusy(false);
     }
   }
 
-  async function openDesktopRelease() {
-    if (state.releaseActionPending || !state.releaseToolsAvailable || !state.releaseUrl) return;
+  async function runDesktopUpdateAction() {
+    if (state.releaseActionPending || !state.releaseToolsAvailable) return;
+    const update = state.desktopUpdate;
+    if (update?.status === "available" && update.canDownload) {
+      setReleaseBusy(true);
+      try {
+        renderDesktopUpdate(await window.codexDesktop.downloadUpdate());
+      } catch (error) {
+        renderDesktopUpdate(state.desktopUpdate);
+        showToast("更新下载失败。", "error", 8_000);
+      } finally {
+        setReleaseBusy(false);
+      }
+      return;
+    }
+    if (update?.status === "downloaded" && update.canInstall) {
+      setReleaseBusy(true);
+      try {
+        renderDesktopUpdate(await window.codexDesktop.installUpdate());
+      } catch (error) {
+        renderDesktopUpdate(state.desktopUpdate);
+        showToast("无法安装更新。", "error", 8_000);
+      } finally {
+        setReleaseBusy(false);
+      }
+      return;
+    }
+    if (!state.releaseUrl) return;
     try {
       await window.codexDesktop.openExternal(state.releaseUrl);
     } catch (error) {
@@ -3745,7 +4449,16 @@
 
   async function initializeReleaseTools() {
     const desktop = window.codexDesktop;
-    if (!desktop?.getPlatform || !desktop?.checkForUpdates || !desktop?.openExternal || !desktop?.exportDiagnostics) {
+    if (
+      !desktop?.getPlatform
+      || !desktop?.getUpdateState
+      || !desktop?.checkForUpdates
+      || !desktop?.downloadUpdate
+      || !desktop?.installUpdate
+      || !desktop?.onUpdateState
+      || !desktop?.openExternal
+      || !desktop?.exportDiagnostics
+    ) {
       state.releaseToolsAvailable = false;
       elements.desktopAppVersion.textContent = "Web";
       setReleaseBusy(false);
@@ -3753,11 +4466,13 @@
       return;
     }
     try {
+      state.desktopUpdateUnsubscribe?.();
+      state.desktopUpdateUnsubscribe = desktop.onUpdateState((update) => renderDesktopUpdate(update));
       const platform = await desktop.getPlatform();
       elements.desktopAppVersion.textContent = platform?.appVersion ? `v${platform.appVersion}` : "—";
       state.releaseToolsAvailable = true;
+      renderDesktopUpdate(await desktop.getUpdateState());
       setReleaseBusy(false);
-      setReleaseStatus("设置工具已就绪", "success");
     } catch (error) {
       state.releaseToolsAvailable = false;
       setReleaseBusy(false);
@@ -3783,6 +4498,7 @@
         : "默认为 4310；修改后重启程序生效";
       elements.desktopPortInput.disabled = !desktop?.setDesktopPort;
       elements.saveDesktopPort.disabled = !desktop?.setDesktopPort;
+      return preferences?.language;
     } catch {
       elements.minimizeToTrayToggle.checked = false;
       elements.desktopPortInput.value = "4310";
@@ -3795,7 +4511,7 @@
     if (!desktop?.setDesktopPort || elements.desktopPortInput.disabled) return;
     const port = Number(elements.desktopPortInput.value);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-      showToast(state.language === "en" ? "Enter a port between 1 and 65535." : "请输入 1 到 65535 之间的端口。", "error", 6_000);
+      showToast(state.language !== "zh" ? "Enter a port between 1 and 65535." : "请输入 1 到 65535 之间的端口。", "error", 6_000);
       elements.desktopPortInput.focus();
       return;
     }
@@ -3806,14 +4522,14 @@
       elements.desktopPortInput.value = String(preferences?.port ?? port);
       showToast(
         preferences?.restartRequired
-          ? (state.language === "en" ? `Port ${port} saved. Restart the app to apply it.` : `端口 ${port} 已保存，重启程序后生效。`)
-          : (state.language === "en" ? `Port ${port} is already active.` : `端口 ${port} 已经生效。`),
+          ? (state.language !== "zh" ? `Port ${port} saved. Restart the app to apply it.` : `端口 ${port} 已保存，重启程序后生效。`)
+          : (state.language !== "zh" ? `Port ${port} is already active.` : `端口 ${port} 已经生效。`),
         "success",
         6_000,
       );
     } catch (error) {
       let message = error?.message || "无法保存 API 端口。";
-      if (state.language === "en") {
+      if (state.language !== "zh") {
         message = /占用/.test(message)
           ? `Port ${port} is already in use. Choose another port.`
           : "Unable to save the API port.";
@@ -3855,18 +4571,45 @@
     });
     elements.minimizeToTrayToggle.addEventListener("change", () => void updateTrayPreference());
     elements.desktopPortForm.addEventListener("submit", (event) => void updateDesktopPort(event));
+    elements.platformAccountButton.addEventListener("click", openPlatformAccountDialog);
+    elements.closePlatformAccountDialog.addEventListener("click", closePlatformAccountDialog);
+    elements.platformAccountDialog.addEventListener("click", (event) => {
+      if (event.target === elements.platformAccountDialog) closePlatformAccountDialog();
+    });
+    elements.platformBrowserLoginButton.addEventListener("click", () => void loginWithPlatformBrowser());
+    elements.platformLocalHomepageUrl.addEventListener("click", () => void openPlatformHomepage(DEFAULT_PLATFORM_LOCAL_HOMEPAGE_URL));
+    elements.platformPublicHomepageUrl.addEventListener("click", () => void openPlatformHomepage());
+    elements.platformLogoutButton.addEventListener("click", () => void logoutPlatformAccount());
+    for (const button of [elements.platformProfileOnlineButton, elements.platformOnlineHostButton, elements.shareOnlineButton]) {
+      button.addEventListener("click", () => {
+        if (!sharingAvailable) return void setPlatformOnline();
+        closePlatformAccountDialog();
+        sharingSetup.mode = null;
+        sharingSetup.editing = false;
+        sharingSetup.modeError = null;
+        navigateDesktop("share");
+      });
+    }
+    elements.openPlatformPortal.addEventListener("click", () => void openPlatformPortal());
     elements.themeDarkButton.addEventListener("click", () => setTheme("dark", { notify: true }));
     elements.themeLightButton.addEventListener("click", () => setTheme("light", { notify: true }));
-    elements.languageSwitch.addEventListener("click", () => {
-      setLanguage(state.language === "en" ? "zh" : "en");
+    elements.languageSelect.addEventListener("change", (event) => {
+      setLanguage(event.target.value);
     });
     elements.refreshCodexReadiness.addEventListener("click", () => void checkCodexReadiness({ quiet: false }));
+    elements.connectChatGpt.addEventListener("click", () => void connectChatGpt());
+    elements.cancelCodexLogin.addEventListener("click", () => {
+      void window.codexDesktop?.cancelCodingAgentLogin?.().catch(() => {});
+    });
     elements.copyCodexLoginCommand.addEventListener("click", () => {
       void copyPlainText("codex login", "登录命令已复制。");
     });
     elements.checkDesktopUpdates.addEventListener("click", () => void checkDesktopUpdates());
-    elements.openDesktopRelease.addEventListener("click", () => void openDesktopRelease());
+    elements.openDesktopRelease.addEventListener("click", () => void runDesktopUpdateAction());
     elements.exportDiagnostics.addEventListener("click", () => void exportDesktopDiagnostics());
+    elements.openLocalLegal?.addEventListener("click", () => {
+      window.location.href = "/legal/index.html#terms";
+    });
     elements.taskPrompt.addEventListener("input", updateCharCount);
     elements.taskPrompt.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -3908,7 +4651,6 @@
     elements.pickProjectButton.addEventListener("click", () => void pickProject());
     elements.folderFallback.addEventListener("change", handleBrowserFolder);
     elements.runButton.addEventListener("click", () => void startTask());
-    elements.newTaskButton.addEventListener("click", newTask);
     elements.openApiTestBench.addEventListener("click", newTask);
     elements.closeApiTestBench.addEventListener("click", hideApiTestBench);
     elements.refreshHistory.addEventListener("click", () => void loadHistory());
@@ -3950,9 +4692,10 @@
       });
     });
 
-    elements.apiDocsButton.addEventListener("click", focusApiKeyPanel);
     elements.manageApiKeysButton.addEventListener("click", focusApiKeyPanel);
     elements.gatewayHostToggle.addEventListener("click", () => void toggleGatewayHost());
+    elements.openAiHostCheck.addEventListener("click", () => void runOnlineHostCheck());
+    elements.openAiHostViewToggle.addEventListener("click", toggleOpenAiHostView);
     elements.gatewayKeyFilter.addEventListener("change", () => {
       state.gatewayKeyFilter = elements.gatewayKeyFilter.value || "all";
       renderGatewayMonitor();
@@ -3961,6 +4704,25 @@
       void refreshGatewayMonitorData({ quiet: false, includeUsage: true, includeKeys: true });
     });
     elements.apiKeyForm.addEventListener("submit", (event) => void createApiKey(event));
+    elements.apiKeyModel.addEventListener("change", () => syncApiKeyEffortOptions());
+    elements.apiKeyProvider.addEventListener("change", () => {
+      if (desktopWorkspace) clearRevealedApiKey();
+      populateApiKeyModelOptions();
+      syncApiKeyEffortOptions();
+    });
+    elements.claudeConnectionForm.addEventListener("submit", (event) => void syncClaudeConnection(event));
+    elements.openApiKeyAdvancedSettings.addEventListener("click", () => void openApiKeyAdvancedSettings());
+    elements.closeApiKeyAdvancedSettings.addEventListener("click", closeApiKeyAdvancedSettings);
+    elements.cancelApiKeyAdvancedSettings.addEventListener("click", closeApiKeyAdvancedSettings);
+    elements.apiKeyAdvancedDialog.addEventListener("click", (event) => {
+      if (event.target === elements.apiKeyAdvancedDialog) closeApiKeyAdvancedSettings();
+    });
+    elements.apiKeyAdvancedForm.addEventListener("submit", (event) => void saveApiKeyAdvancedSettings(event));
+    elements.apiKeyAdvancedSelect.addEventListener("change", () => {
+      state.advancedApiKeyId = elements.apiKeyAdvancedSelect.value || null;
+      renderApiKeyAdvancedSettings(state.advancedApiKeyId);
+    });
+    elements.apiKeyDisableAfter.addEventListener("change", updateAdvancedExpirationDraft);
     elements.copyApiKey.addEventListener("click", () => {
       void copyPlainText(state.revealedApiKey, "API Key 已复制到剪贴板。");
     });
@@ -3981,6 +4743,8 @@
           event.preventDefault();
           toggleModelPopover(false);
           elements.modelTrigger.focus();
+        } else if (elements.apiKeyAdvancedDialog.open) {
+          closeApiKeyAdvancedSettings();
         } else if (document.body.classList.contains("sidebar-visible")) {
           closeSidebar();
         }
@@ -4003,6 +4767,7 @@
     window.addEventListener("online", () => {
       void checkHealth({ quiet: false });
       connectWebSocket();
+      if (platformOnlineVerified()) void runOnlineHostCheck({ quiet: true });
     });
     window.addEventListener("offline", () => setConnection("offline", "网络不可用"));
     window.addEventListener("beforeunload", () => {
@@ -4010,18 +4775,23 @@
         if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       });
       localizationObserver?.disconnect();
+      state.desktopUpdateUnsubscribe?.();
       closeTaskStreams();
       if (state.gatewayMonitorTimer) clearInterval(state.gatewayMonitorTimer);
+      if (state.onlineHostMonitorTimer) clearInterval(state.onlineHostMonitorTimer);
       if (state.socketRetry) clearTimeout(state.socketRetry);
       state.socket?.close();
     });
   }
 
   async function initialize() {
+    if (desktopWorkspace) initializeDesktopWorkspace();
     initializeTheme();
-    initializeLocalization();
-    elements.apiAddress.textContent = location.host || "127.0.0.1";
+    initializeLocalization(await initializeDesktopPreferences());
+    await requireLocalTermsAcceptance();
     elements.restEndpoint.textContent = `${location.origin}${API_BASE}`;
+    renderOpenAiHostEndpoint();
+    renderPlatformAccount();
     populateApiKeyModelOptions();
     loadStoredPreferences();
     syncApiKeyFormToCurrentConfig();
@@ -4033,15 +4803,14 @@
     setResult("");
     setConnection("checking", "正在连接");
     connectWebSocket();
-    // This performs local process/file checks only. It is intentionally not
-    // awaited so first paint and the rest of the dashboard remain responsive.
+    // Keep readiness and model discovery off the dashboard's initial render path.
     void checkCodexReadiness({ quiet: true });
+    void loadClaudeConnectionStatus();
     void initializeReleaseTools();
-    void initializeDesktopPreferences();
+    void refreshPlatformAccount({ quiet: true });
 
     const results = await Promise.allSettled([
       checkHealth({ quiet: true }),
-      loadModels(),
       loadProjects(),
       loadHistory({ quiet: true }),
       loadApiKeys({ quiet: true }),
@@ -4052,7 +4821,13 @@
     window.setInterval(() => void checkHealth({ quiet: true }), 30_000);
     state.gatewayMonitorTimer = window.setInterval(() => {
       if (!document.hidden) void refreshGatewayMonitorData({ quiet: true, includeUsage: false });
+      if (!document.hidden && (sharingSetup.lan?.active || sharingSetup.tailscale?.active || $(".desk-nav [aria-current]")?.dataset.deskView === "share")) {
+        void refreshDesktopSharing().then(() => { if (desktopWorkspace) quickConnect.renderQuick(); });
+      }
     }, 5_000);
+    state.onlineHostMonitorTimer = window.setInterval(() => {
+      if (!document.hidden && platformOnlineVerified()) void runOnlineHostCheck({ quiet: true });
+    }, 5 * 60_000);
     window.setInterval(() => {
       if (!document.hidden) void loadUsageDashboard({ quiet: true });
     }, 15_000);

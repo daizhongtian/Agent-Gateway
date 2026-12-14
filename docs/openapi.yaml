@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Agent Gateway HTTP API
-  version: 1.0.0
-  summary: Local and standalone Codex task gateway
+  version: 4.0.1
+  summary: Desktop and standalone coding-agent task gateway
   description: |
     Agent Gateway is an independent community project, not an OpenAI
     product, and is not developed, endorsed, or supported by OpenAI.
@@ -10,7 +10,7 @@ info:
     Administrator `/api/v1` endpoints use the Electron desktop session or an
     administrator Bearer token. A loopback standalone server can explicitly use
     `AUTH_MODE=none`. `/api/v1/external` and the OpenAI-compatible `/v1` routes
-    always require a Agent Gateway Gateway key (`ccc_live_...`), which is
+    always require a Agent Gateway key (`ccc_live_...`), which is
     not an OpenAI API key.
 
     The `/v1` routes simulate the client-facing OpenAI protocol and convert each
@@ -81,15 +81,24 @@ paths:
     post:
       tags: [OpenAI compatibility]
       operationId: createOpenAICompatibleResponse
-      summary: Create a text or image response, optionally as a compatible SSE stream
+      summary: Create a text, image, or function-call response, optionally as a compatible SSE stream
       description: |
         Creates a projectless Codex task using the model, effort, speed, and permission
         bound to the Gateway key. Text input, message input, and Base64 PNG, JPEG,
         or WebP `input_image` parts are supported. Images are converted locally to
         Codex SDK `local_image` inputs; remote URLs and `file_id` values are not fetched.
-        The
-        requested `model` is required for client compatibility; a model-bound key's
+        Caller-defined function tools support `auto`, `none`, `required`, or a named
+        function choice. The Gateway selects tools but never executes caller functions.
+        To continue without `previous_response_id`, replay the returned `function_call`
+        item and append its matching `function_call_output` item in the next request.
+        The requested `model` is required for client compatibility; a model-bound key's
         configured model is the model that executes and is returned in the response.
+        New inference requests return HTTP 429 after the key reaches its cumulative
+        token limit. Because output size is not known in advance, the final accepted
+        request can finish above that limit.
+        Non-null `temperature` and `top_p` return HTTP 400 with `unsupported_parameter`.
+        A non-null `max_output_tokens` returns HTTP 400 because model tasks do not
+        support per-request output token limits.
       security: [{ gatewayKey: [] }]
       requestBody:
         required: true
@@ -118,12 +127,19 @@ paths:
     post:
       tags: [OpenAI compatibility]
       operationId: createOpenAICompatibleChatCompletion
-      summary: Create a text or image chat completion, optionally as a compatible SSE stream
+      summary: Create a text, image, or function-call chat completion, optionally as a compatible SSE stream
       description: |
-        Supports developer, system, user, and assistant text messages. User messages
+        Supports developer, system, user, assistant, and tool messages. User messages
         may include Base64 PNG, JPEG, or WebP `image_url` parts. Images are converted
         locally to Codex SDK `local_image` inputs; remote URLs are not fetched.
-        Client-defined tool calls are not supported.
+        Caller-defined function tools support automatic, required, disabled, and named
+        selection. The caller executes returned `tool_calls` and sends each result in a
+        matching tool-role message. New inference requests return
+        HTTP 429 after the key reaches its cumulative token limit; the final accepted
+        request can finish above that limit because output size is not known in advance.
+        Non-null `temperature` and `top_p` return HTTP 400 with `unsupported_parameter`.
+        A non-null `max_completion_tokens` or `max_tokens` returns HTTP 400 because
+        model tasks do not support per-request output token limits.
       security: [{ gatewayKey: [] }]
       requestBody:
         required: true
@@ -279,6 +295,30 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
   /api/v1/api-keys/{keyId}:
     parameters: [{ $ref: '#/components/parameters/KeyId' }]
+    patch:
+      tags: [Gateway administration]
+      operationId: updateGatewayKeySettings
+      summary: Update a Gateway key's token limit or automatic deletion time
+      description: |
+        A null token limit means unlimited. A null expiration means the key never
+        expires. Once the expiration time passes, the key and its encrypted secret
+        are permanently deleted and active tasks and connections are closed.
+      security: [{ desktopCookie: [] }, { adminBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GatewayKeySettingsUpdate' }
+      responses:
+        '200':
+          description: Updated Gateway key metadata.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewayKey' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
     delete:
       tags: [Gateway administration]
       operationId: deleteGatewayKey
@@ -716,7 +756,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: ccc_live
-      description: Agent Gateway Gateway key, not an OpenAI API key.
+      description: Agent Gateway key, not an OpenAI API key.
   headers:
     OpenAIRequestId:
       description: Unique server-generated request identifier.
@@ -1019,9 +1059,19 @@ components:
                   - { $ref: '#/components/schemas/OpenAIResponseMessageInput' }
                   - { $ref: '#/components/schemas/OpenAIResponseTextInput' }
                   - { $ref: '#/components/schemas/OpenAIResponseImageInput' }
+                  - { $ref: '#/components/schemas/OpenAIResponseFunctionCallInput' }
+                  - { $ref: '#/components/schemas/OpenAIResponseFunctionOutputInput' }
         instructions: { type: string }
         stream: { type: boolean, default: false }
-        max_output_tokens: { type: integer, minimum: 1 }
+        tools:
+          type: array
+          maxItems: 64
+          items: { $ref: '#/components/schemas/OpenAIResponseFunctionTool' }
+        tool_choice:
+          oneOf:
+            - { type: string, enum: [auto, none, required] }
+            - { type: object, additionalProperties: true }
+        parallel_tool_calls: { type: boolean, default: true }
         metadata: { type: object }
     OpenAIResponseMessageInput:
       type: object
@@ -1057,6 +1107,33 @@ components:
           description: Base64 data URL containing PNG, JPEG, or WebP data. Remote URLs are rejected.
           pattern: '^data:image/(?:png|jpeg|jpg|webp);base64,'
         detail: { type: string, enum: [auto, low, high, original] }
+    OpenAIResponseFunctionCallInput:
+      type: object
+      required: [type, call_id, name, arguments]
+      additionalProperties: true
+      properties:
+        type: { const: function_call }
+        call_id: { type: string, minLength: 1 }
+        name: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        arguments: { type: string, description: JSON-encoded function arguments object. }
+    OpenAIResponseFunctionOutputInput:
+      type: object
+      required: [type, call_id, output]
+      additionalProperties: true
+      properties:
+        type: { const: function_call_output }
+        call_id: { type: string, minLength: 1 }
+        output: { description: JSON-compatible function result or text. }
+    OpenAIResponseFunctionTool:
+      type: object
+      required: [type, name]
+      additionalProperties: true
+      properties:
+        type: { const: function }
+        name: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        description: { type: string, maxLength: 4096 }
+        parameters: { type: object }
+        strict: { type: boolean, default: false }
     OpenAIResponse:
       type: object
       additionalProperties: true
@@ -1080,16 +1157,29 @@ components:
           minItems: 1
           items: { $ref: '#/components/schemas/OpenAIChatMessageInput' }
         stream: { type: boolean, default: false }
+        tools:
+          type: array
+          maxItems: 64
+          items: { $ref: '#/components/schemas/OpenAIChatFunctionTool' }
+        tool_choice:
+          oneOf:
+            - { type: string, enum: [auto, none, required] }
+            - { type: object, additionalProperties: true }
+        parallel_tool_calls: { type: boolean, default: true }
         stream_options:
           type: object
           properties:
             include_usage: { type: boolean }
     OpenAIChatMessageInput:
       type: object
-      required: [role, content]
+      required: [role]
       additionalProperties: true
       properties:
-        role: { type: string, enum: [developer, system, user, assistant] }
+        role: { type: string, enum: [developer, system, user, assistant, tool] }
+        tool_call_id: { type: string }
+        tool_calls:
+          type: array
+          items: { type: object, additionalProperties: true }
         content:
           oneOf:
             - { type: string }
@@ -1100,6 +1190,21 @@ components:
                 oneOf:
                   - { $ref: '#/components/schemas/OpenAIChatTextInput' }
                   - { $ref: '#/components/schemas/OpenAIChatImageInput' }
+    OpenAIChatFunctionTool:
+      type: object
+      required: [type, function]
+      additionalProperties: true
+      properties:
+        type: { const: function }
+        function:
+          type: object
+          required: [name]
+          additionalProperties: true
+          properties:
+            name: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+            description: { type: string, maxLength: 4096 }
+            parameters: { type: object }
+            strict: { type: boolean, default: false }
     OpenAIChatTextInput:
       type: object
       required: [type, text]
@@ -1157,14 +1262,19 @@ components:
           type: array
           items:
             type: object
-            required: [id, label]
+            required: [id, label, efforts]
             properties:
               id: { type: string }
               label: { type: string }
+              provider: { $ref: '#/components/schemas/ModelProvider' }
               default: { type: boolean }
+              defaultEffort: { type: string }
+              efforts:
+                type: array
+                items: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
         efforts:
           type: array
-          items: { type: string, enum: [low, medium, high, xhigh] }
+          items: { type: string, enum: [low, medium, high, xhigh, max] }
         speeds:
           type: array
           items: { type: string, enum: [standard, fast] }
@@ -1234,7 +1344,9 @@ components:
               - type: object
                 required: [model]
                 properties:
-                  model: { type: string }
+                  model: { type: string, description: Display name }
+                  modelId: { type: string, description: Stable model identifier when known }
+                  provider: { type: string, description: Provider identifier when known }
         credentials:
           type: array
           items:
@@ -1251,25 +1363,30 @@ components:
         enabled: { type: boolean }
         updatedAt: { type: [string, 'null'], format: date-time }
         activeTasks: { type: integer, minimum: 0 }
+        activeKeys: { type: integer, minimum: 0, description: Distinct Gateway Keys with unfinished tasks }
         activeConnections: { type: integer, minimum: 0 }
         cancelledTasks: { type: integer, minimum: 0 }
         closedConnections: { type: integer, minimum: 0 }
     Permission:
       type: string
       enum: [read-only, workspace-write, danger-full-access]
+    ModelProvider:
+      type: string
+      enum: [codex, claude]
     TaskPreset:
       type: object
-      required: [model, modelLabel, effort, speed, permission, approvalPolicy]
+      required: [provider, model, modelLabel, effort, speed, permission, approvalPolicy]
       properties:
+        provider: { $ref: '#/components/schemas/ModelProvider' }
         model: { type: string }
         modelLabel: { type: string }
-        effort: { type: string, enum: [minimal, low, medium, high, xhigh] }
+        effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
         speed: { type: string, enum: [standard, fast] }
         permission: { type: string, enum: [read-only, workspace-write] }
         approvalPolicy: { type: string, enum: [untrusted, never] }
     GatewayKey:
       type: object
-      required: [id, name, maskedKey, preset, scopes, createdAt, revealable, active]
+      required: [id, name, maskedKey, preset, scopes, createdAt, tokenLimit, tokensUsed, tokensRemaining, limitReached, expiresAt, expired, revealable, active]
       properties:
         id: { type: string, pattern: '^key_' }
         name: { type: string }
@@ -1279,16 +1396,37 @@ components:
           type: array
           items: { type: string }
         createdAt: { type: string, format: date-time }
+        tokenLimit:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000000000
+          description: Lifetime cumulative token limit; null means unlimited.
+        tokensUsed: { type: integer, minimum: 0 }
+        tokensRemaining: { type: [integer, 'null'], minimum: 0 }
+        limitReached: { type: boolean }
+        expiresAt: { type: [string, 'null'], format: date-time }
+        expired: { type: boolean }
         revealable: { type: boolean }
         active: { type: boolean }
     GatewayKeyCreate:
       type: object
+      description: The provider defaults to Codex. Claude keys require a synchronized model and use read-only permission, standard speed, and default reasoning effort (`none`).
       properties:
         name: { type: string, maxLength: 80 }
-        model: { type: string, description: Must be returned by `GET /api/v1/models`. }
-        effort: { type: string, enum: [low, medium, high, xhigh], default: high }
+        provider: { $ref: '#/components/schemas/ModelProvider' }
+        model: { type: string, description: Select a model returned by `GET /api/v1/models` for the provider. Catalog entries without a provider are Codex models. }
+        effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
         speed: { type: string, enum: [standard, fast], default: standard }
-        permission: { type: string, enum: [read-only, workspace-write], default: workspace-write }
+        permission: { type: string, enum: [read-only, workspace-write] }
+        tokenLimit: { type: [integer, 'null'], minimum: 1, maximum: 1000000000000 }
+        expiresAt: { type: [string, 'null'], format: date-time }
+    GatewayKeySettingsUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        tokenLimit: { type: [integer, 'null'], minimum: 1, maximum: 1000000000000 }
+        expiresAt: { type: [string, 'null'], format: date-time }
     Project:
       type: object
       required: [id, name, path, createdAt, selected]
@@ -1344,8 +1482,9 @@ components:
         - $ref: '#/components/schemas/TaskCreateBase'
         - type: object
           properties:
+            provider: { $ref: '#/components/schemas/ModelProvider' }
             model: { type: string }
-            effort: { type: string, enum: [low, medium, high, xhigh], default: high }
+            effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
             speed: { type: string, enum: [standard, fast], default: standard }
             permission: { $ref: '#/components/schemas/Permission' }
             sandboxMode: { $ref: '#/components/schemas/Permission', deprecated: true }
@@ -1362,7 +1501,7 @@ components:
                 projectless: { const: true }
             - required: [projectId]
             - required: [projectPath]
-      description: Key preset supplies model, effort, speed, permission, and approval policy. Select an explicit registered project or set `projectless` true.
+      description: Key preset supplies provider, model, effort, speed, permission, and approval policy. Select an explicit registered project or set `projectless` true.
     TaskFile:
       type: object
       required: [id, name, mimeType, size, kind, textExtracted, extraction]
@@ -1389,6 +1528,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         status: { $ref: '#/components/schemas/TaskStatus' }
+        provider: { $ref: '#/components/schemas/ModelProvider' }
         model: { type: string }
         modelLabel: { type: string }
         effort: { type: string }
@@ -1428,12 +1568,23 @@ components:
           description: List items omit `prompt` and `events`.
     ExternalProfile:
       type: object
-      required: [credentialId, preset, projects, imageLimits, fileLimits, endpoints]
+      required: [credentialId, preset, apiKeySettings, projects, imageLimits, fileLimits, endpoints]
       properties:
         credentialId: { type: [string, 'null'] }
         preset:
           oneOf:
             - $ref: '#/components/schemas/TaskPreset'
+            - type: 'null'
+        apiKeySettings:
+          oneOf:
+            - type: object
+              required: [tokenLimit, tokensUsed, tokensRemaining, limitReached, expiresAt]
+              properties:
+                tokenLimit: { type: [integer, 'null'], minimum: 1 }
+                tokensUsed: { type: integer, minimum: 0 }
+                tokensRemaining: { type: [integer, 'null'], minimum: 0 }
+                limitReached: { type: boolean }
+                expiresAt: { type: [string, 'null'], format: date-time }
             - type: 'null'
         projects:
           type: array

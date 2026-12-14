@@ -27,6 +27,9 @@ function normalizedPrincipal(value = {}, fallbackSubject = "api-user") {
   if (value.taskPreset && typeof value.taskPreset === "object" && !Array.isArray(value.taskPreset)) {
     principal.taskPreset = { ...value.taskPreset };
   }
+  if (value.apiKeySettings && typeof value.apiKeySettings === "object" && !Array.isArray(value.apiKeySettings)) {
+    principal.apiKeySettings = { ...value.apiKeySettings };
+  }
   return principal;
 }
 
@@ -55,7 +58,7 @@ function matchesToken(candidate, expected) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function bearerToken(header) {
+export function bearerToken(header) {
   if (typeof header !== "string" || header.length > 8_192) return null;
   const match = /^Bearer\s+([^\s]+)$/i.exec(header.trim());
   return match?.[1] ?? null;

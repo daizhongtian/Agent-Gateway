@@ -1,6 +1,7 @@
 import { buildThreadOptions, normalizeSpeed, publicWorkerError, sanitizeIpcValue } from "./protocol.js";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
+import { executeClaudeTask, publicClaudeError } from "./claude-agent.js";
 
 let abortController = null;
 let started = false;
@@ -145,7 +146,10 @@ export async function executeCodexTask(task, dependencies = {}) {
         ...imagePaths.map((imagePath) => ({ type: "local_image", path: imagePath })),
       ]
     : prompt;
-  const { events } = await thread.runStreamed(input, { signal });
+  const { events } = await thread.runStreamed(input, {
+    signal,
+    ...(task.outputSchema ? { outputSchema: task.outputSchema } : {}),
+  });
 
   let finalResponse = "";
   let usage = null;
@@ -184,8 +188,10 @@ export async function executeCodexTask(task, dependencies = {}) {
 async function runFromMessage(task) {
   abortController = new AbortController();
   try {
-    const result = await executeCodexTask(task, {
+    const execute = task.provider === "claude" ? executeClaudeTask : executeCodexTask;
+    const result = await execute(task, {
       signal: abortController.signal,
+      abortController,
       emit: (event) => send({ type: "event", payload: event }),
     });
     send({ type: "completed", result });
@@ -193,7 +199,8 @@ async function runFromMessage(task) {
     if (abortController.signal.aborted || error?.name === "AbortError" || error?.code === "ABORT_ERR") {
       send({ type: "cancelled" });
     } else {
-      send({ type: "failed", error: publicWorkerError(error) });
+      const serializeError = task.provider === "claude" ? publicClaudeError : publicWorkerError;
+      send({ type: "failed", error: serializeError(error) });
     }
   } finally {
     abortController = null;

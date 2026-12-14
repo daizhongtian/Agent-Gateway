@@ -1,6 +1,6 @@
-# Relay protocol v1 preparation
+# Relay protocol v1
 
-Status: **contract draft; Relay transport is not enabled in this phase**.
+Status: **implemented for the single-node production deployment**. The desktop opens an outbound WSS connection, while the public Relay exposes the allowlisted `/h/{slug}/*` HTTP surface.
 
 ## Goals
 
@@ -14,15 +14,15 @@ Status: **contract draft; Relay transport is not enabled in this phase**.
 
 1. An authenticated account creates a device record.
 2. `POST /api/v1/devices/{deviceId}/pairing-code` returns an eight-character code valid for ten minutes.
-3. The future desktop app generates a device key pair locally.
+3. The V3 desktop app generates a device key pair locally.
 4. It calls `POST /api/v1/desktop/pair` with the code, public key, app version, and platform.
 5. The server returns `deviceId` and `deviceSecret` once. The desktop stores both using the OS secure store.
 
 Pairing code redemption is rate-limited at the Edge and must use a database lock so the same code cannot be redeemed twice.
 
-## Future Tunnel Token exchange
+## Tunnel Token exchange
 
-The later desktop integration will authenticate with its device ID, secret, and a signed proof of the request. The server will issue a single-use token with a maximum five-minute lifetime and bind it to one device and Host.
+The signed-in desktop authenticates with its platform session, device ID, Host ID, and paired device secret. The server verifies account ownership, device state, Host intent, and the hashed device secret, then issues a database-backed single-use token with a maximum five-minute lifetime bound to that device and Host.
 
 The long-lived device secret must never be sent on the WebSocket URL or placed in application logs.
 
@@ -69,7 +69,7 @@ ERROR
 GO_AWAY
 ```
 
-Large bodies use binary frames associated with `streamId`; JSON control frames must remain small. `WINDOW_UPDATE` implements per-stream backpressure so a slow caller cannot consume unbounded desktop or Relay memory.
+Large bodies use binary frames prefixed by the 16-byte UUID representation of `streamId`; JSON control frames remain below 16 KiB. `WINDOW_UPDATE` implements per-stream request and response backpressure so a slow caller cannot consume unbounded desktop or Relay memory.
 
 ## Allowlist
 

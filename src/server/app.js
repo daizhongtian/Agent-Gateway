@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocket, WebSocketServer } from "ws";
 import { ApiKeyStore } from "./api-key-store.js";
+import { KeyAccounting } from "./key-accounting.js";
 import { canAccessOwner, createAuth, hasScope } from "./auth.js";
 import { isLoopbackHost, loadServerConfig } from "./config.js";
 import { asyncRoute, HttpError } from "./errors.js";
-import { listModels, resolveModel } from "./models.js";
+import { createProviderModels, normalizeProvider } from "./providers.js";
 import { AttachmentUploadStore } from "./attachment-upload-store.js";
 import { ProjectRegistry } from "./projects.js";
 import { TaskManager } from "./task-manager.js";
@@ -44,7 +45,10 @@ function requestOriginAllowed(origin, host, config) {
 function requestHostAllowed(host, config) {
   if (!config.loopback) return true;
   try {
-    return isLoopbackHost(new URL(`http://${host}`).hostname);
+    const hostname = new URL(`http://${host}`).hostname.toLowerCase().replace(/\.$/, "");
+    if (isLoopbackHost(hostname)) return true;
+    if (config.allowedHosts.includes(hostname)) return true;
+    return config.isAllowedHost?.(hostname) === true;
   } catch {
     return false;
   }
@@ -98,7 +102,7 @@ function cors(config) {
         "Authorization, Content-Type, Last-Event-ID, X-File-Name, X-Client-Request-Id, OpenAI-Beta, OpenAI-Organization, OpenAI-Project",
       );
       response.set("Access-Control-Expose-Headers", "X-Request-Id");
-      response.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+      response.set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
       response.set("Access-Control-Max-Age", "600");
     }
     if (request.method === "OPTIONS") {
@@ -116,12 +120,16 @@ function principalContext(principal) {
   };
 }
 
-function taskInputForPrincipal(input, principal) {
+function taskInputForPrincipal(input, principal, resolveModel) {
   const preset = principal?.taskPreset;
   if (!preset || !input || typeof input !== "object" || Array.isArray(input)) return input;
   const conflicts = [];
   try {
-    if (input.model !== undefined && resolveModel(input.model).id !== preset.model) conflicts.push("model");
+    const provider = normalizeProvider(preset.provider);
+    if (input.provider !== undefined && normalizeProvider(input.provider) !== provider) conflicts.push("provider");
+    if (input.model !== undefined && input.model !== preset.model && resolveModel(input.model, provider)?.id !== preset.model) {
+      conflicts.push("model");
+    }
     if (input.effort !== undefined && normalizeEffort(input.effort) !== preset.effort) conflicts.push("effort");
     if (input.speed !== undefined && normalizeSpeed(input.speed) !== preset.speed) conflicts.push("speed");
     if (input.permission !== undefined && normalizePermission(input.permission) !== preset.permission) {
@@ -151,6 +159,7 @@ function taskInputForPrincipal(input, principal) {
   }
   return {
     ...input,
+    provider: normalizeProvider(preset.provider),
     model: preset.model,
     effort: preset.effort,
     speed: preset.speed,
@@ -232,12 +241,42 @@ function uploadedFileName(request) {
 export function createServerApp(options = {}) {
   const config = options.config ?? loadServerConfig(options);
   const logger = options.logger ?? console;
+  const providerModels = options.providerModels ?? createProviderModels();
+  const modelCatalog = providerModels.get();
   const projectRegistry = options.projectRegistry ?? new ProjectRegistry({
     allowedRoots: config.allowedProjectRoots,
     initialProjects: config.initialProjects,
   });
-  const runner = options.runner ?? createCodexRunner({ timeoutMs: config.taskTimeoutMs });
-  const usageStore = options.usageStore ?? new UsageStore({ filePath: config.usageStorePath });
+  const getClaudeApiKey = options.getClaudeApiKey ?? (() => process.env.ANTHROPIC_API_KEY);
+  const runner = options.runner ?? createCodexRunner({
+    timeoutMs: config.taskTimeoutMs,
+    providerEnvironment: (provider) => provider === "claude" ? {
+      ANTHROPIC_API_KEY: getClaudeApiKey(),
+      CLAUDE_CONFIG_DIR: options.claudeConfigDir,
+    } : {},
+  });
+  const apiKeyStore = options.apiKeyStore ?? new ApiKeyStore({
+    filePath: config.apiKeyStorePath,
+    secretProtector: options.apiKeySecretProtector,
+    resolveModel: providerModels.resolve,
+  });
+  apiKeyStore.purgeRevoked();
+  apiKeyStore.purgeExpired();
+  const usageStore = options.usageStore ?? new UsageStore({
+    filePath: config.usageStorePath,
+    inactiveCredentials: (ids) => apiKeyStore.inactiveCredentialIds(ids),
+  });
+  const accounting = new KeyAccounting(apiKeyStore);
+  const retryAccounting = () => {
+    try {
+      accounting.flush();
+      return true;
+    } catch (error) {
+      logger.error?.("[server] Gateway Key accounting recovery deferred", error);
+      return false;
+    }
+  };
+  retryAccounting();
   const attachmentStore = options.attachmentStore ?? options.imageStore ?? new AttachmentUploadStore({
     root: config.attachmentUploadRoot,
     maxBytes: config.maxFileBytes,
@@ -249,6 +288,8 @@ export function createServerApp(options = {}) {
   const taskManager = options.taskManager ?? new TaskManager({
     runner,
     projects: projectRegistry,
+    resolveModel: providerModels.resolve,
+    inferProvider: providerModels.infer,
     maxConcurrent: config.maxConcurrentTasks,
     maxQueued: config.maxQueuedTasks,
     timeoutMs: config.taskTimeoutMs,
@@ -258,14 +299,10 @@ export function createServerApp(options = {}) {
     requireExplicitProject: config.authMode === "token",
     scratchRoot: config.scratchRoot,
     usageStore,
+    onTaskFinished: (task) => accounting.settle(task.credentialId, task, task.credentialReservationId),
     attachmentStore,
     logger,
   });
-  const apiKeyStore = options.apiKeyStore ?? new ApiKeyStore({
-    filePath: config.apiKeyStorePath,
-    secretProtector: options.apiKeySecretProtector,
-  });
-  apiKeyStore.purgeRevoked();
   const externalTokenResolver = options.resolveToken ?? options.auth?.resolveToken;
   const auth = options.authService ?? createAuth({
     mode: config.authMode,
@@ -306,6 +343,13 @@ export function createServerApp(options = {}) {
   const closeCredentialConnections = (credentialId, options = {}) => (
     closeCredentialSockets(credentialId, options.code, options.reason) + closeCredentialStreams(credentialId)
   );
+  const destroyCredentialResources = (credentialId, options = {}) => {
+    const cancelledTasks = taskManager.cancelByCredential(credentialId);
+    attachmentStore.discardOwner(`api-key:${credentialId}`);
+    const closedConnections = closeCredentialConnections(credentialId, options);
+    usageStore.deleteCredential(credentialId);
+    return { cancelledTasks, closedConnections };
+  };
   const disconnectGatewayClients = () => {
     const credentialIds = new Set([
       ...credentialSockets.keys(),
@@ -324,13 +368,20 @@ export function createServerApp(options = {}) {
     return { cancelledTasks, closedConnections };
   };
   const revalidateCredentials = () => {
-    const credentialIds = new Set([
-      ...credentialSockets.keys(),
-      ...credentialStreams.keys(),
-      ...taskManager.activeCredentialIds(),
-    ]);
-    if (!credentialIds.size) return;
+    retryAccounting();
     try {
+      for (const expired of apiKeyStore.purgeExpired()) {
+        destroyCredentialResources(expired.id, {
+          code: 4003,
+          reason: "API key expired",
+        });
+      }
+      const credentialIds = new Set([
+        ...credentialSockets.keys(),
+        ...credentialStreams.keys(),
+        ...taskManager.activeCredentialIds(),
+      ]);
+      if (!credentialIds.size) return;
       if (!apiKeyStore.gatewayStatus().enabled) {
         disconnectGatewayClients();
         return;
@@ -341,6 +392,7 @@ export function createServerApp(options = {}) {
       }
     } catch (error) {
       logger.error?.("[server] API key revalidation failed", error);
+      disconnectGatewayClients();
     }
   };
   const revocationPollMs = Number.isFinite(options.apiKeyRevocationPollMs)
@@ -371,6 +423,7 @@ export function createServerApp(options = {}) {
 
   const health = (_request, response) => response.json({
     ok: true,
+    product: "agent-gateway",
     status: "ok",
     version: APP_VERSION,
     uptimeSeconds: Math.floor(process.uptime()),
@@ -379,14 +432,44 @@ export function createServerApp(options = {}) {
   });
   app.get("/health", health);
   app.get("/api/v1/health", health);
+  app.post("/api/v1/desktop/open", (request, response, next) => {
+    if (!config.loopback || typeof options.onDesktopOpen !== "function") {
+      next(new HttpError(404, "DESKTOP_OPEN_UNAVAILABLE", "Desktop window activation is not available."));
+      return;
+    }
+    try {
+      options.onDesktopOpen();
+      response.json({
+        ok: true,
+        product: "agent-gateway",
+        action: "desktop-open",
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.get("/api/v1/desktop/status", asyncRoute(async (_request, response) => {
+    if (!config.loopback || typeof options.onDesktopStatus !== "function") {
+      throw new HttpError(404, "DESKTOP_STATUS_UNAVAILABLE", "Desktop status is not available.");
+    }
+    const status = await options.onDesktopStatus();
+    response.json({
+      ok: true,
+      product: "agent-gateway",
+      status: "ok",
+      version: APP_VERSION,
+      codingAgent: status?.codingAgent ?? null,
+    });
+  }));
 
   const api = express.Router();
   api.use(auth.authenticate);
 
   api.get("/models", auth.requireScope("models:read"), (_request, response) => {
+    const models = providerModels.list();
     response.json({
-      models: listModels(),
-      efforts: ["low", "medium", "high", "xhigh"],
+      models,
+      efforts: [...new Set(["low", "medium", "high", "xhigh", "max", ...models.flatMap((model) => model.efforts)])],
       speeds: ["standard", "fast"],
       permissions: ["read-only", "workspace-write", "danger-full-access"],
       approvalPolicies: ["untrusted", "never"],
@@ -450,7 +533,8 @@ export function createServerApp(options = {}) {
 
   const gatewaySnapshot = (details = {}) => ({
     ...apiKeyStore.gatewayStatus(),
-    activeTasks: taskManager.activeCredentialIds().size,
+    activeTasks: taskManager.activeCredentialTaskCount(),
+    activeKeys: taskManager.activeCredentialIds().size,
     activeConnections: [...credentialSockets.values()].reduce((total, sockets) => total + sockets.size, 0)
       + [...credentialStreams.values()].reduce((total, streams) => total + streams.size, 0),
     ...details,
@@ -492,6 +576,17 @@ export function createServerApp(options = {}) {
     }
   });
 
+  api.patch("/api-keys/:id", auth.requireScope("api-keys:manage"), (request, response, next) => {
+    try {
+      response.json(apiKeyStore.updateSettings(request.params.id, request.body, {
+        ownerId: request.auth.sub,
+        allowAll: hasScope(request.auth, "*"),
+      }));
+    } catch (error) {
+      next(error);
+    }
+  });
+
   api.get("/api-keys/:id/secret", auth.requireScope("api-keys:manage"), (request, response, next) => {
     try {
       response.json(apiKeyStore.reveal(request.params.id, {
@@ -509,10 +604,7 @@ export function createServerApp(options = {}) {
         ownerId: request.auth.sub,
         allowAll: hasScope(request.auth, "*"),
       });
-      const cancelledTasks = taskManager.cancelByCredential(request.params.id);
-      attachmentStore.discardOwner(`api-key:${request.params.id}`);
-      const closedConnections = closeCredentialConnections(request.params.id);
-      usageStore.deleteCredential(request.params.id);
+      const { cancelledTasks, closedConnections } = destroyCredentialResources(request.params.id);
       response.json({ ...deleted, cancelledTasks, closedConnections });
     } catch (error) {
       next(error);
@@ -544,7 +636,10 @@ export function createServerApp(options = {}) {
   };
 
   const createTaskForRequest = (request, input, options = {}) => {
-    const taskInput = taskInputForPrincipal(input, request.auth);
+    if (request.auth.credentialId && !retryAccounting()) {
+      throw new HttpError(503, "API_KEY_ACCOUNTING_UNAVAILABLE", "Gateway Key usage accounting is temporarily unavailable.");
+    }
+    const taskInput = taskInputForPrincipal(input, request.auth, providerModels.resolve);
     const permission = normalizePermission(taskInput?.permission ?? taskInput?.sandboxMode ?? "workspace-write");
     if (permission === "danger-full-access") {
       if (!hasScope(request.auth, "tasks:dangerous")) {
@@ -562,13 +657,25 @@ export function createServerApp(options = {}) {
         throw new HttpError(403, "TASK_NETWORK_DISABLED", "Task network access is disabled for remote deployments.");
       }
     }
-    return taskManager.create(taskInput, {
-      ownerId: request.auth.sub,
-      projectOwnerId: request.auth.projectOwnerId ?? request.auth.sub,
-      credentialId: request.auth.credentialId,
-      allowAllProjects: hasScope(request.auth, "*"),
-      requireExplicitProject: options.requireExplicitProject === true || Boolean(request.auth.credentialId),
-    });
+    const reservationId = request.auth.credentialId
+      ? apiKeyStore.reserveTask(request.auth.credentialId)
+      : null;
+    try {
+      return taskManager.create(taskInput, {
+        ownerId: request.auth.sub,
+        taskPreset: request.auth.taskPreset,
+        projectOwnerId: request.auth.projectOwnerId ?? request.auth.sub,
+        credentialId: request.auth.credentialId,
+        credentialReservationId: reservationId,
+        allowAllProjects: hasScope(request.auth, "*"),
+        requireExplicitProject: options.requireExplicitProject === true || Boolean(request.auth.credentialId),
+      });
+    } catch (error) {
+      if (request.auth.credentialId && reservationId) {
+        accounting.settle(request.auth.credentialId, null, reservationId);
+      }
+      throw error;
+    }
   };
 
   const submitTask = (request, response, next, options = {}) => {
@@ -591,22 +698,33 @@ export function createServerApp(options = {}) {
   };
 
   let sseConnections = 0;
-  const acquireSseConnection = () => {
+  const sseConnectionsByCredential = new Map();
+  const perCredentialConnectionLimit = Math.max(1, Math.ceil(config.maxSseConnections / 4));
+  const acquireSseConnection = (credentialId = null) => {
     if (sseConnections >= config.maxSseConnections) {
       throw new HttpError(429, "SSE_LIMIT_REACHED", "Too many event stream connections are open.");
     }
+    if (credentialId && (sseConnectionsByCredential.get(credentialId) ?? 0) >= perCredentialConnectionLimit) {
+      throw new HttpError(429, "CREDENTIAL_STREAM_LIMIT_REACHED", "This Gateway Key has too many open stream connections.");
+    }
     sseConnections += 1;
+    if (credentialId) sseConnectionsByCredential.set(credentialId, (sseConnectionsByCredential.get(credentialId) ?? 0) + 1);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       sseConnections -= 1;
+      if (credentialId) {
+        const next = (sseConnectionsByCredential.get(credentialId) ?? 1) - 1;
+        if (next > 0) sseConnectionsByCredential.set(credentialId, next);
+        else sseConnectionsByCredential.delete(credentialId);
+      }
     };
   };
   const streamTaskEvents = (request, response, next) => {
     try {
       const task = ensureTaskAccess(taskManager.get(request.params.id), request.auth);
-      const release = acquireSseConnection();
+      const release = acquireSseConnection(request.auth.credentialId);
       response.status(200).set({
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
@@ -694,6 +812,7 @@ export function createServerApp(options = {}) {
     response.json({
       credentialId: request.auth.credentialId ?? null,
       preset: request.auth.taskPreset ? { ...request.auth.taskPreset } : null,
+      apiKeySettings: request.auth.apiKeySettings ? { ...request.auth.apiKeySettings } : null,
       projects: hasScope(request.auth, "projects:read")
         ? projectRegistry.list(principalContext(request.auth))
         : [],
@@ -729,6 +848,7 @@ export function createServerApp(options = {}) {
     auth,
     apiKeyStore,
     taskManager,
+    listModels: providerModels.list,
     attachmentStore,
     jsonBody: openAiJsonBody,
     createTask: (request, input) => createTaskForRequest(request, input),
@@ -806,6 +926,11 @@ export function createServerApp(options = {}) {
       }
       if (principal.credentialId && !apiKeyStore.gatewayStatus().enabled) {
         rejectUpgrade(socket, 503, "Service Unavailable");
+        return;
+      }
+      if (principal.credentialId
+        && (credentialSockets.get(principal.credentialId)?.size ?? 0) >= perCredentialConnectionLimit) {
+        rejectUpgrade(socket, 429, "Too Many Requests");
         return;
       }
       webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
@@ -894,6 +1019,8 @@ export function createServerApp(options = {}) {
     auth,
     runner,
     taskManager,
+    modelCatalog,
+    providerModels,
     projectRegistry,
     apiKeyStore,
     usageStore,

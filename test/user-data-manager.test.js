@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   BACKUP_FORMAT,
+  LEGACY_BACKUP_FORMAT,
   MAX_BACKUP_BYTES,
   MAX_DATA_FILE_BYTES,
   createBackupSnapshot,
@@ -99,7 +100,7 @@ test("backup snapshots include only runtime-compatible data and safe preferences
       language: "en",
       projectPath: "C:\\work",
       projectless: false,
-      runConfig: { model: "5.6 Sol", effort: "Xhigh", speed: "Standard", injected: "no" },
+      runConfig: { model: "5.6 Sol", modelId: "gpt-5.6-sol", provider: "codex", effort: "Xhigh", speed: "Standard", injected: "no" },
       secret: "must-not-be-exported",
     },
   });
@@ -109,13 +110,24 @@ test("backup snapshots include only runtime-compatible data and safe preferences
     language: "en",
     projectPath: "C:\\work",
     projectless: false,
-    runConfig: { model: "5.6 Sol", effort: "Xhigh", speed: "Standard" },
+    runConfig: { model: "5.6 Sol", modelId: "gpt-5.6-sol", provider: "codex", effort: "Xhigh", speed: "Standard" },
   });
   assert.equal("secret" in snapshot.preferences, false);
 
   const backupPath = path.join(root, "export.ccc-backup.json");
   writeBackupFile(backupPath, snapshot);
   assert.deepEqual(readBackupFile(backupPath), validateBackupSnapshot(snapshot));
+});
+
+test("backups created before the product rename remain importable", () => {
+  const legacy = rawSnapshot({
+    "gateway-api-keys.json": gatewayStore("key_legacy"),
+    "usage-stats.json": usageStore(7),
+  });
+  legacy.format = LEGACY_BACKUP_FORMAT;
+  const normalized = validateBackupSnapshot(legacy);
+  assert.equal(normalized.format, BACKUP_FORMAT);
+  assert.equal(normalized.data["usage-stats.json"].totalTokens, 7);
 });
 
 test("restored data loads through the real API key and usage stores", async (t) => {
@@ -235,4 +247,13 @@ test("invalid and oversized preference fields are discarded", () => {
     projectless: "false",
     runConfig: { model: "", effort: "High" },
   }), { runConfig: { effort: "High" } });
+});
+
+test("all supported interface languages survive preference sanitization", () => {
+  for (const language of ["ja", "ko", "es", "fr", "de", "pt", "tr"]) {
+    assert.deepEqual(sanitizePreferences({ language }), {});
+  }
+  for (const language of ["en", "zh"]) {
+    assert.deepEqual(sanitizePreferences({ language }), { language });
+  }
 });

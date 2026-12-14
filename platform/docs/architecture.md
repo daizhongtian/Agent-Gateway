@@ -6,12 +6,14 @@
 flowchart LR
     Browser[React control console] -->|Cookie + CSRF| API[Spring Boot control API]
     API --> DB[(PostgreSQL)]
-    API -. allocates .-> URL[Stable OPENAI HOST URL]
-    URL -. offline until later phase .-> Relay[Public Relay]
-    Desktop[Agent Gateway] -. not connected yet .-> Relay
+    Desktop[Agent Gateway V3] -->|Account session + auto enrollment| API
+    API -->|Local preview only| Gateway[Loopback Gateway on port 4310]
+    URL[Stable OPENAI HOST URL] -->|localhost /h route| API
+    URL -. deployed phase .-> Relay[Public outbound Relay]
+    Desktop -. future outbound WSS .-> Relay
 ```
 
-The control plane can allocate a stable address before the data plane exists. Allocation must never be interpreted as proof that a device is online.
+The localhost V3 preview marks a Host online only while its local proxy is enabled. In production, allocation alone must never be interpreted as proof that a device is online; Relay presence owns that state.
 
 ## Credential separation
 

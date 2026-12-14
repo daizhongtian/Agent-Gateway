@@ -8,7 +8,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const releaseDirectory = path.join(projectRoot, "release");
+const releaseDirectory = path.resolve(
+  process.env.CODEX_PACKAGED_SMOKE_RELEASE_DIR ?? path.join(projectRoot, "release"),
+);
 const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
 const productName = packageJson.build?.productName ?? "Agent Gateway";
 const version = packageJson.version;
@@ -242,11 +244,12 @@ async function waitForRemoval(target, milliseconds) {
 
 async function waitForInstallRegistrationRemoval(milliseconds) {
   const deadline = Date.now() + milliseconds;
-  while (Date.now() < deadline) {
-    if (!await findExistingInstall()) return true;
+  let registration = await findExistingInstall();
+  while (registration !== null && Date.now() < deadline) {
     await delay(250);
+    registration = await findExistingInstall();
   }
-  return !await findExistingInstall();
+  return registration;
 }
 
 async function removeTemporaryDirectory(directory) {
@@ -262,8 +265,8 @@ async function removeTemporaryDirectory(directory) {
 }
 
 const unpackedExecutable = path.join(releaseDirectory, "win-unpacked", `${productName}.exe`);
-const portableExecutable = path.join(releaseDirectory, `Agent-Gateway-Portable-${version}-x64.exe`);
-const setupExecutable = path.join(releaseDirectory, `Agent-Gateway-Setup-${version}-x64.exe`);
+  const portableExecutable = path.join(releaseDirectory, `Agent-Gateway-Portable-${version}-x64.exe`);
+  const setupExecutable = path.join(releaseDirectory, `Agent-Gateway-Setup-${version}-x64.exe`);
 for (const artifact of [unpackedExecutable, portableExecutable, setupExecutable]) {
   assert.ok(existsSync(artifact), `Required release artifact is missing: ${artifact}`);
   assert.ok((await stat(artifact)).size > 1_000_000, `Release artifact is unexpectedly small: ${artifact}`);
@@ -339,8 +342,9 @@ try {
     existsSync(path.join(installUserData, "packaged-smoke-marker.txt")),
     "Uninstaller unexpectedly removed the isolated application data.",
   );
-  assert.ok(
+  assert.equal(
     await waitForInstallRegistrationRemoval(30_000),
+    null,
     "Uninstaller left an application registration behind.",
   );
   log("Uninstaller removed the custom installation and preserved application data.");

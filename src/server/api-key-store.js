@@ -8,25 +8,32 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
+import { writeJson } from "./store-json.js";
 import {
   normalizeApprovalPolicy,
   normalizeEffort,
   normalizePermission,
   normalizeSpeed,
 } from "../runner/protocol.js";
-import { badRequest, conflict, notFound } from "./errors.js";
-import { resolveModel } from "./models.js";
+import {
+  HttpError,
+  badRequest,
+  conflict,
+  notFound,
+  tooManyRequests,
+} from "./errors.js";
+import { resolveModel, supportsModelEffort } from "./models.js";
+import { normalizeProvider } from "./providers.js";
 
 const STORE_VERSION = 1;
 const KEY_PREFIX = "ccc_live_";
 const KEY_PATTERN = /^ccc_live_[A-Za-z0-9_-]{40,64}$/;
 const DEFAULT_LOCK_STALE_MS = 30_000;
+const MAX_TOKEN_LIMIT = 1_000_000_000_000;
+const RESERVATION_TTL_MS = 2 * 60 * 60 * 1_000;
 const CLIENT_SCOPES = Object.freeze([
   "models:read",
   "projects:read",
@@ -37,6 +44,53 @@ const CLIENT_SCOPES = Object.freeze([
 
 function now() {
   return new Date().toISOString();
+}
+
+function tokenCount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.round(number));
+}
+
+function normalizedTokenLimit(value, { optional = false } = {}) {
+  if (value === undefined && optional) return undefined;
+  if (value === undefined || value === null || value === "" || Number(value) === 0) return null;
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 1 || number > MAX_TOKEN_LIMIT) {
+    throw badRequest(
+      "INVALID_API_KEY_TOKEN_LIMIT",
+      `tokenLimit must be null or an integer between 1 and ${MAX_TOKEN_LIMIT}.`,
+    );
+  }
+  return number;
+}
+
+function normalizedExpiresAt(value, { optional = false, requireFuture = false } = {}) {
+  if (value === undefined && optional) return undefined;
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || value.length > 64) {
+    throw badRequest("INVALID_API_KEY_EXPIRATION", "expiresAt must be null or an ISO date-time string.");
+  }
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) {
+    throw badRequest("INVALID_API_KEY_EXPIRATION", "expiresAt must be a valid ISO date-time string.");
+  }
+  if (requireFuture && timestamp <= Date.now()) {
+    throw badRequest("INVALID_API_KEY_EXPIRATION", "expiresAt must be in the future.");
+  }
+  return new Date(timestamp).toISOString();
+}
+
+function isExpired(record, timestamp = Date.now()) {
+  return Boolean(record?.expiresAt && Date.parse(record.expiresAt) <= timestamp);
+}
+
+export function usageTokens(value) {
+  const source = value?.usage && typeof value.usage === "object" ? value.usage : value;
+  if (!source || typeof source !== "object") return 0;
+  const input = tokenCount(source.input_tokens ?? source.inputTokens ?? source.input);
+  const output = tokenCount(source.output_tokens ?? source.outputTokens ?? source.output);
+  return input + output;
 }
 
 function digest(secret) {
@@ -51,24 +105,29 @@ function safeName(value, fallback) {
   return value.trim();
 }
 
-function normalizePreset(input = {}, { catalogOnly = true } = {}) {
+function normalizePreset(input = {}, { catalogOnly = true, resolve = resolveModel } = {}) {
+  let provider;
   let model;
   let effort;
   let speed;
   let permission;
   try {
-    model = resolveModel(input.model);
-    effort = normalizeEffort(input.effort ?? "high");
+    provider = normalizeProvider(input.provider);
+    model = catalogOnly ? resolve(input.model, provider) : resolveModel(input.model);
+    effort = normalizeEffort(input.effort ?? model?.defaultEffort ?? (provider === "claude" ? "none" : "high"));
+    if (catalogOnly && model && !model.custom && !supportsModelEffort(model, effort)) {
+      throw new RangeError(`${model.label} does not support ${effort} reasoning effort.`);
+    }
     speed = normalizeSpeed(input.speed ?? "standard");
-    permission = normalizePermission(input.permission ?? "workspace-write");
+    permission = normalizePermission(input.permission ?? (provider === "claude" ? "read-only" : "workspace-write"));
   } catch (error) {
     throw badRequest(
       "INVALID_API_KEY_PRESET",
       error instanceof Error ? error.message : "The API key preset is invalid.",
     );
   }
-  if (catalogOnly && model.custom) {
-    throw badRequest("MODEL_NOT_AVAILABLE", "Choose a model from the current Codex model catalog.");
+  if (catalogOnly && (!model || model.custom)) {
+    throw badRequest("MODEL_NOT_AVAILABLE", "Choose an available model from the selected provider.");
   }
   if (permission === "danger-full-access") {
     throw badRequest(
@@ -76,9 +135,15 @@ function normalizePreset(input = {}, { catalogOnly = true } = {}) {
       "Gateway API keys can use read-only or workspace-write permission only.",
     );
   }
+  if (provider === "claude" && (permission !== "read-only" || speed !== "standard" || effort !== "none")) {
+    throw badRequest("CLAUDE_SETTINGS_UNSUPPORTED", "Claude keys use read-only project access and default model settings.");
+  }
   return {
+    provider,
     model: model.id,
-    modelLabel: model.label,
+    modelLabel: !catalogOnly && typeof input.modelLabel === "string" && input.modelLabel.trim()
+      ? input.modelLabel
+      : model.label,
     effort,
     speed,
     permission,
@@ -94,6 +159,8 @@ function storedRecord(value) {
     throw new Error("Invalid API key hash.");
   }
   const preset = normalizePreset(value.preset, { catalogOnly: false });
+  const tokenLimit = normalizedTokenLimit(value.tokenLimit);
+  const expiresAt = normalizedExpiresAt(value.expiresAt);
   return {
     id: value.id,
     ownerId: value.ownerId,
@@ -104,6 +171,15 @@ function storedRecord(value) {
       ? value.encryptedKey
       : null,
     preset,
+    tokenLimit,
+    tokensUsed: tokenCount(value.tokensUsed),
+    reservations: Array.isArray(value.reservations)
+      ? value.reservations.filter((reservation) => reservation
+        && typeof reservation.id === "string"
+        && typeof reservation.createdAt === "string"
+        && Number.isFinite(Date.parse(reservation.createdAt)))
+      : [],
+    expiresAt,
     createdAt: typeof value.createdAt === "string" ? value.createdAt : now(),
     revokedAt: typeof value.revokedAt === "string" ? value.revokedAt : null,
   };
@@ -125,6 +201,10 @@ export function normalizeStoredApiKeyStore(value) {
 }
 
 function publicRecord(record) {
+  const tokenLimit = record.tokenLimit ?? null;
+  const tokensUsed = tokenCount(record.tokensUsed);
+  const tokensRemaining = tokenLimit === null ? null : Math.max(0, tokenLimit - tokensUsed);
+  const expired = isExpired(record);
   return {
     id: record.id,
     name: record.name,
@@ -132,14 +212,21 @@ function publicRecord(record) {
     preset: { ...record.preset },
     scopes: [...CLIENT_SCOPES],
     createdAt: record.createdAt,
+    tokenLimit,
+    tokensUsed,
+    tokensRemaining,
+    limitReached: tokenLimit !== null && tokensUsed >= tokenLimit,
+    expiresAt: record.expiresAt ?? null,
+    expired,
     revealable: Boolean(record.encryptedKey),
-    active: true,
+    active: !expired,
   };
 }
 
 export class ApiKeyStore {
   constructor(options = {}) {
     this.filePath = options.filePath ? path.resolve(options.filePath) : null;
+    this.resolveModel = options.resolveModel ?? ((value, provider) => resolveModel(value, provider === "claude" ? [] : undefined));
     this.lockStaleMs = Number.isFinite(options.lockStaleMs)
       ? Math.max(5_000, Number(options.lockStaleMs))
       : DEFAULT_LOCK_STALE_MS;
@@ -176,40 +263,33 @@ export class ApiKeyStore {
 
   #persist(records) {
     if (!this.filePath) return;
-    mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-    const body = `${JSON.stringify({
+    writeJson(this.filePath, {
       version: STORE_VERSION,
-      gateway: {
-        enabled: this.gatewayEnabled,
-        updatedAt: this.gatewayUpdatedAt,
-      },
+      gateway: { enabled: this.gatewayEnabled, updatedAt: this.gatewayUpdatedAt },
       keys: records,
-    }, null, 2)}\n`;
-    try {
-      writeFileSync(temporaryPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      renameSync(temporaryPath, this.filePath);
-    } finally {
-      rmSync(temporaryPath, { force: true });
-    }
+    });
   }
 
   #withWriteLock(callback) {
     if (!this.filePath) return callback();
     mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
     let release;
-    try {
-      release = lockfile.lockSync(this.filePath, {
-        realpath: false,
-        stale: this.lockStaleMs,
-        update: Math.max(1_000, Math.floor(this.lockStaleMs / 3)),
-        retries: 0,
-      });
-    } catch (error) {
-      if (error?.code === "ELOCKED") {
-        throw conflict("API_KEY_STORE_BUSY", "The API key store is busy; try again.");
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        release = lockfile.lockSync(this.filePath, {
+          realpath: false,
+          stale: this.lockStaleMs,
+          update: Math.max(1_000, Math.floor(this.lockStaleMs / 3)),
+          retries: 0,
+        });
+        break;
+      } catch (error) {
+        if (error?.code !== "ELOCKED") throw error;
+        if (attempt === 5) {
+          throw conflict("API_KEY_STORE_BUSY", "The API key store is busy; try again.");
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (attempt + 1));
       }
-      throw error;
     }
     try {
       this.#load();
@@ -220,10 +300,12 @@ export class ApiKeyStore {
   }
 
   list(context = {}) {
+    this.purgeExpired();
     this.#load();
     const ownerId = context.ownerId ?? "local-desktop";
     return this.records
-      .filter((record) => !record.revokedAt && (context.allowAll || record.ownerId === ownerId))
+      .filter((record) => !record.revokedAt && !isExpired(record)
+        && (context.allowAll || record.ownerId === ownerId))
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
       .map(publicRecord);
   }
@@ -236,6 +318,20 @@ export class ApiKeyStore {
       this.#persist(nextRecords);
       this.records = nextRecords;
       return removed;
+    });
+  }
+
+  purgeExpired(timestamp = Date.now()) {
+    this.#load();
+    if (!this.records.some((record) => !record.revokedAt && isExpired(record, timestamp))) return [];
+    return this.#withWriteLock(() => {
+      const expired = this.records.filter((record) => !record.revokedAt && isExpired(record, timestamp));
+      if (!expired.length) return [];
+      const expiredIds = new Set(expired.map((record) => record.id));
+      const nextRecords = this.records.filter((record) => !expiredIds.has(record.id));
+      this.#persist(nextRecords);
+      this.records = nextRecords;
+      return expired.map((record) => ({ id: record.id, ownerId: record.ownerId }));
     });
   }
 
@@ -268,11 +364,14 @@ export class ApiKeyStore {
       throw badRequest("INVALID_API_KEY", "The request body must be an object.");
     }
     const ownerId = context.ownerId ?? "local-desktop";
-    const preset = normalizePreset(input);
+    const preset = normalizePreset(input, { resolve: this.resolveModel });
+    const tokenLimit = normalizedTokenLimit(input.tokenLimit);
+    const expiresAt = normalizedExpiresAt(input.expiresAt, { requireFuture: true });
     const secret = `${KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
     const encryptedKey = this.secretProtector?.encrypt(secret) ?? null;
     return this.#withWriteLock(() => {
-      const activeCount = this.records.filter((record) => record.ownerId === ownerId && !record.revokedAt).length;
+      const activeCount = this.records.filter((record) => record.ownerId === ownerId
+        && !record.revokedAt && !isExpired(record)).length;
       if (activeCount >= 100) {
         throw badRequest("API_KEY_LIMIT_REACHED", "Delete an existing API key before creating another one.");
       }
@@ -284,6 +383,10 @@ export class ApiKeyStore {
         keyHash: digest(secret),
         encryptedKey,
         preset,
+        tokenLimit,
+        tokensUsed: 0,
+        reservations: [],
+        expiresAt,
         createdAt: now(),
         revokedAt: null,
       };
@@ -296,6 +399,101 @@ export class ApiKeyStore {
 
   revoke(id, context = {}) {
     return this.remove(id, context);
+  }
+
+  updateSettings(id, input = {}, context = {}) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw badRequest("INVALID_API_KEY_SETTINGS", "The request body must be an object.");
+    }
+    const hasTokenLimit = Object.prototype.hasOwnProperty.call(input, "tokenLimit");
+    const hasExpiresAt = Object.prototype.hasOwnProperty.call(input, "expiresAt");
+    if (!hasTokenLimit && !hasExpiresAt) {
+      throw badRequest("INVALID_API_KEY_SETTINGS", "Set tokenLimit, expiresAt, or both.");
+    }
+    const tokenLimit = normalizedTokenLimit(input.tokenLimit, { optional: !hasTokenLimit });
+    const expiresAt = normalizedExpiresAt(input.expiresAt, {
+      optional: !hasExpiresAt,
+      requireFuture: hasExpiresAt && input.expiresAt !== null && input.expiresAt !== "",
+    });
+    const ownerId = context.ownerId ?? "local-desktop";
+    return this.#withWriteLock(() => {
+      const index = this.records.findIndex((record) => record.id === id
+        && !record.revokedAt
+        && !isExpired(record)
+        && (context.allowAll || record.ownerId === ownerId));
+      if (index < 0) throw notFound("API key not found.");
+      const current = this.records[index];
+      const updated = {
+        ...current,
+        ...(hasTokenLimit ? { tokenLimit } : {}),
+        ...(hasExpiresAt ? { expiresAt } : {}),
+      };
+      const nextRecords = [...this.records];
+      nextRecords[index] = updated;
+      this.#persist(nextRecords);
+      this.records = nextRecords;
+      return publicRecord(updated);
+    });
+  }
+
+  recordTokens(id, usage, reservationId = null) {
+    if (typeof id !== "string" || !id) return null;
+    const additionalTokens = usageTokens(usage);
+    return this.#withWriteLock(() => {
+      const index = this.records.findIndex((record) => record.id === id && !record.revokedAt);
+      if (index < 0) return null;
+      const current = this.records[index];
+      const reservations = current.reservations ?? [];
+      if (reservationId && !reservations.some((reservation) => reservation.id === reservationId)) {
+        return publicRecord(current);
+      }
+      const updated = {
+        ...current,
+        tokensUsed: Math.min(Number.MAX_SAFE_INTEGER, tokenCount(current.tokensUsed) + additionalTokens),
+        reservations: reservationId
+          ? reservations.filter((reservation) => reservation.id !== reservationId)
+          : reservations,
+      };
+      const nextRecords = [...this.records];
+      nextRecords[index] = updated;
+      this.#persist(nextRecords);
+      this.records = nextRecords;
+      return publicRecord(updated);
+    });
+  }
+
+  reserveTask(id) {
+    if (typeof id !== "string" || !id) return null;
+    return this.#withWriteLock(() => {
+      const index = this.records.findIndex((record) => record.id === id && !record.revokedAt && !isExpired(record));
+      if (index < 0) throw new HttpError(401, "API_KEY_INACTIVE", "This Gateway API key is no longer active.");
+      const current = this.records[index];
+      const cutoff = Date.now() - RESERVATION_TTL_MS;
+      const reservations = (current.reservations ?? []).filter((reservation) => Date.parse(reservation.createdAt) > cutoff);
+      if (current.tokenLimit !== null && tokenCount(current.tokensUsed) >= current.tokenLimit) {
+        throw tooManyRequests("API_KEY_TOKEN_LIMIT_REACHED", "This Gateway API key has reached its token limit.");
+      }
+      if (current.tokenLimit !== null && reservations.length > 0) {
+        throw tooManyRequests(
+          "API_KEY_TOKEN_LIMIT_BUSY",
+          "Wait for the current task to finish before reusing this token-limited Gateway API key.",
+        );
+      }
+      const reservationId = `reservation_${randomUUID()}`;
+      const updated = {
+        ...current,
+        reservations: [...reservations, { id: reservationId, createdAt: now() }],
+      };
+      const nextRecords = [...this.records];
+      nextRecords[index] = updated;
+      this.#persist(nextRecords);
+      this.records = nextRecords;
+      return reservationId;
+    });
+  }
+
+  releaseTaskReservation(id, reservationId) {
+    return this.recordTokens(id, null, reservationId);
   }
 
   remove(id, context = {}) {
@@ -317,6 +515,7 @@ export class ApiKeyStore {
     this.#load();
     const record = this.records.find((entry) => entry.id === id
       && !entry.revokedAt
+      && !isExpired(entry)
       && (context.allowAll || entry.ownerId === ownerId));
     if (!record) throw notFound("API key not found.");
     if (!record.encryptedKey || !this.secretProtector) {
@@ -346,11 +545,12 @@ export class ApiKeyStore {
     this.#load();
     const candidate = Buffer.from(digest(secret), "hex");
     const record = this.records.find((entry) => {
-      if (entry.revokedAt) return false;
+      if (entry.revokedAt || isExpired(entry)) return false;
       const expected = Buffer.from(entry.keyHash, "hex");
       return expected.length === candidate.length && timingSafeEqual(candidate, expected);
     });
     if (!record) return null;
+    const settings = publicRecord(record);
     return {
       sub: `api-key:${record.id}`,
       role: "api-client",
@@ -358,6 +558,13 @@ export class ApiKeyStore {
       credentialId: record.id,
       projectOwnerId: record.ownerId,
       taskPreset: { ...record.preset },
+      apiKeySettings: {
+        tokenLimit: settings.tokenLimit,
+        tokensUsed: settings.tokensUsed,
+        tokensRemaining: settings.tokensRemaining,
+        limitReached: settings.limitReached,
+        expiresAt: settings.expiresAt,
+      },
     };
   }
 
@@ -368,13 +575,9 @@ export class ApiKeyStore {
     if (!requested.size) return [];
     this.#load();
     const active = new Set(
-      this.records.filter((record) => !record.revokedAt).map((record) => record.id),
+      this.records.filter((record) => !record.revokedAt && !isExpired(record)).map((record) => record.id),
     );
     return [...requested].filter((credentialId) => !active.has(credentialId));
-  }
-
-  revokedCredentialIds(credentialIds) {
-    return this.inactiveCredentialIds(credentialIds);
   }
 }
 

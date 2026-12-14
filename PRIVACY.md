@@ -49,7 +49,7 @@ Typical Windows desktop locations are:
 
 | Data | Typical location | Retention |
 | --- | --- | --- |
-| Gateway key store | `%APPDATA%\codex-control-center\gateway-api-keys.json` | Until the key is deleted or local data is removed |
+| Gateway key store | `%APPDATA%\codex-control-center\gateway-api-keys.json` (legacy compatibility path retained after the Agent Gateway rename) | Until the key is deleted or local data is removed |
 | Usage aggregates | `%APPDATA%\codex-control-center\usage-stats.json` | Across restarts until **Reset** or local data removal |
 | Electron preferences/storage | Electron `userData` under `%APPDATA%\codex-control-center\` | Until application data is removed |
 | Pending/claimed attachments | `%TEMP%\codex-control-center-attachments\session-*` | Unused uploads expire (30 minutes by default); claimed files are removed when the task ends, is cancelled/fails, or the process closes |
