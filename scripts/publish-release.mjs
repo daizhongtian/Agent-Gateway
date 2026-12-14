@@ -13,9 +13,9 @@ const githubRequestAttempts = 5;
 const verifyOnly = process.argv.includes("--verify-only");
 
 if (process.argv.includes("--help")) {
-  console.log(`Usage: npm run release:v3 [-- --verify-only]
+  console.log(`Usage: npm run release:publish [-- --verify-only]
 
-Without options, waits for the current V3 commit's required GitHub workflows,
+Without options, waits for the current main commit's required GitHub workflows,
 creates and pushes its version tag, then waits for the public Latest Release.
 
 --verify-only  Verify an existing tag and Latest Release without creating anything.`);
@@ -48,7 +48,7 @@ function repositoryFromMetadata() {
 const repository = repositoryFromMetadata();
 const apiHeaders = {
   Accept: "application/vnd.github+json",
-  "User-Agent": "Agent-Gateway-V3-release-helper",
+  "User-Agent": "Agent-Gateway-release-helper",
   "X-GitHub-Api-Version": "2022-11-28",
 };
 function configuredGitHubToken() {
@@ -75,7 +75,7 @@ async function github(pathname, { allowNotFound = false } = {}) {
     } catch (error) {
       if (attempt === githubRequestAttempts) throw new Error(`GitHub API request failed for ${pathname}: ${error.message}`);
       const delay = Math.min(2 ** (attempt - 1) * 2_000, 15_000);
-      console.warn(`[release:v3] GitHub request interrupted; retrying in ${delay / 1_000}s (${attempt}/${githubRequestAttempts - 1})`);
+      console.warn(`[release:publish] GitHub request interrupted; retrying in ${delay / 1_000}s (${attempt}/${githubRequestAttempts - 1})`);
       await sleep(delay);
       continue;
     }
@@ -99,7 +99,7 @@ async function github(pathname, { allowNotFound = false } = {}) {
         ? resetSeconds
         : 2 ** attempt;
     const delay = Math.min(Math.max(suggestedSeconds, 2), 30) * 1_000;
-    console.warn(`[release:v3] GitHub API ${response.status}; retrying in ${delay / 1_000}s (${attempt}/${githubRequestAttempts - 1})`);
+    console.warn(`[release:publish] GitHub API ${response.status}; retrying in ${delay / 1_000}s (${attempt}/${githubRequestAttempts - 1})`);
     await sleep(delay);
   }
   throw new Error(`GitHub API retries exhausted for ${pathname}`);
@@ -118,16 +118,16 @@ function assertStableVersion() {
 
 function assertLocalState() {
   const branch = runGit(["branch", "--show-current"]).stdout;
-  if (branch !== "V3") throw new Error(`Release must run from V3, not ${branch || "detached HEAD"}`);
+  if (branch !== "main") throw new Error(`Release must run from main, not ${branch || "detached HEAD"}`);
 
   const trackedChanges = runGit(["status", "--porcelain", "--untracked-files=no"]).stdout;
   if (trackedChanges) throw new Error(`Tracked worktree must be clean:\n${trackedChanges}`);
 
-  runGit(["fetch", "origin", "V3", "--tags"]);
+  runGit(["fetch", "origin", "main", "--tags"]);
   const head = runGit(["rev-parse", "HEAD"]).stdout;
-  const remote = runGit(["rev-parse", "origin/V3"]).stdout;
+  const remote = runGit(["rev-parse", "origin/main"]).stdout;
   if (head !== remote) {
-    throw new Error(`Local V3 (${head}) must exactly match origin/V3 (${remote})`);
+    throw new Error(`Local main (${head}) must exactly match origin/main (${remote})`);
   }
   return head;
 }
@@ -139,14 +139,14 @@ async function waitForWorkflows(commitSha) {
     const data = await github(`/actions/runs?head_sha=${encodeURIComponent(commitSha)}&event=push&per_page=100`);
     const selected = requiredWorkflows.map((name) =>
       data.workflow_runs
-        .filter((run) => run.name === name && run.head_branch === "V3")
+        .filter((run) => run.name === name && run.head_branch === "main")
         .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))[0],
     );
     const summary = selected
       .map((run, index) => `${requiredWorkflows[index]}=${run ? `${run.status}/${run.conclusion || "pending"}` : "waiting"}`)
       .join(" | ");
     if (summary !== previousSummary) {
-      console.log(`[release:v3] ${summary}`);
+      console.log(`[release:publish] ${summary}`);
       previousSummary = summary;
     }
 
@@ -186,13 +186,13 @@ function ensureReleaseTag(tag, commitSha) {
   }
   if (!localExists) {
     runGit(["tag", "-a", tag, commitSha, "-m", `Agent Gateway ${tag}`]);
-    console.log(`[release:v3] Created ${tag} at ${commitSha}`);
+    console.log(`[release:publish] Created ${tag} at ${commitSha}`);
   }
   if (!remoteExists) {
     runGit(["push", "origin", `refs/tags/${tag}`]);
-    console.log(`[release:v3] Pushed ${tag}; GitHub is building the release`);
+    console.log(`[release:publish] Pushed ${tag}; GitHub is building the release`);
   } else {
-    console.log(`[release:v3] Verified existing remote tag ${tag}`);
+    console.log(`[release:publish] Verified existing remote tag ${tag}`);
   }
 }
 
@@ -206,7 +206,7 @@ async function waitForReleaseWorkflow(tag, commitSha) {
       .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))[0];
     const summary = run ? `${run.status}/${run.conclusion || "pending"}` : "waiting";
     if (summary !== previousSummary) {
-      console.log(`[release:v3] Release Windows app=${summary}`);
+      console.log(`[release:publish] Release Windows app=${summary}`);
       previousSummary = summary;
     }
     if (run?.status === "completed" && run.conclusion !== "success") {
@@ -237,22 +237,22 @@ async function verifyLatestRelease(tag) {
   }
   const invalidAsset = release.assets.find((asset) => asset.size <= 0 || asset.state !== "uploaded");
   if (invalidAsset) throw new Error(`Release asset ${invalidAsset.name} is incomplete`);
-  console.log(`[release:v3] Published and verified ${release.html_url}`);
+  console.log(`[release:publish] Published and verified ${release.html_url}`);
 }
 
 async function main() {
   const tag = assertStableVersion();
   let commitSha;
   if (verifyOnly) {
-    runGit(["fetch", "origin", "V3", "--tags"]);
+    runGit(["fetch", "origin", "main", "--tags"]);
     if (!tagExistsLocally(tag) || !tagExistsRemotely(tag)) {
       throw new Error(`${tag} must already exist locally and remotely in --verify-only mode`);
     }
     commitSha = runGit(["rev-list", "-n", "1", tag]).stdout;
-    console.log(`[release:v3] Verifying ${tag} at ${commitSha}`);
+    console.log(`[release:publish] Verifying ${tag} at ${commitSha}`);
   } else {
     commitSha = assertLocalState();
-    console.log(`[release:v3] V3=${commitSha} version=${packageJson.version}`);
+    console.log(`[release:publish] main=${commitSha} version=${packageJson.version}`);
   }
   await waitForWorkflows(commitSha);
   ensureReleaseTag(tag, commitSha);
@@ -261,6 +261,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`[release:v3] ${error.message}`);
+  console.error(`[release:publish] ${error.message}`);
   process.exitCode = 1;
 });

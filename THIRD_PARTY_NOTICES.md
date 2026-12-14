@@ -45,7 +45,7 @@ The application itself is licensed under the MIT License; see `LICENSE`. Third-p
 | `ajv` | `8.20.0` | MIT | Yes | [source](ajv-validator/ajv) |
 | `ajv-formats` | `3.0.1` | MIT | Yes | [source](https://github.com/ajv-validator/ajv-formats) |
 | `argparse` | `2.0.1` | Python-2.0 | Yes | [source](nodeca/argparse) |
-| `body-parser` | `2.3.0` | MIT | Yes | [source](expressjs/body-parser) |
+| `body-parser` | `2.4.0` | MIT | Yes | [source](expressjs/body-parser) |
 | `builder-util-runtime` | `9.7.0` | MIT | Yes | [source](https://github.com/electron-userland/electron-builder) |
 | `bytes` | `3.1.2` | MIT | Yes | [source](visionmedia/bytes.js) |
 | `call-bind-apply-helpers` | `1.0.2` | MIT | Yes | [source](https://github.com/ljharb/call-bind-apply-helpers) |
@@ -53,11 +53,11 @@ The application itself is licensed under the MIT License; see `LICENSE`. Third-p
 | `content-disposition` | `1.1.0` | MIT | Yes | [source](jshttp/content-disposition) |
 | `content-type` | `1.0.5` | MIT | Yes | [source](jshttp/content-type) |
 | `content-type` | `2.0.0` | MIT | Yes | [source](jshttp/content-type) |
-| `content-type` | `2.0.0` | MIT | Yes | [source](jshttp/content-type) |
+| `content-type` | `2.1.0` | MIT | Yes | [source](jshttp/content-type) |
 | `cookie` | `0.7.2` | MIT | Yes | [source](jshttp/cookie) |
 | `cookie-signature` | `1.2.2` | MIT | Yes | [source](https://github.com/visionmedia/node-cookie-signature) |
 | `cors` | `2.8.6` | MIT | Yes | [source](expressjs/cors) |
-| `cross-spawn` | `7.0.6` | MIT | Yes | [source](https://github.com/moxystudio/node-cross-spawn) |
+| `cross-spawn` | `7.1.2` | MIT | Yes | [source](https://github.com/moxystudio/node-cross-spawn) |
 | `debug` | `4.4.3` | MIT | Yes | [source](https://github.com/debug-js/debug) |
 | `depd` | `2.0.0` | MIT | Yes | [source](dougwilson/nodejs-depd) |
 | `dunder-proto` | `1.0.1` | MIT | Yes | [source](https://github.com/es-shims/dunder-proto) |
@@ -75,7 +75,7 @@ The application itself is licensed under the MIT License; see `LICENSE`. Third-p
 | `express-rate-limit` | `8.7.5` | MIT | Yes | [source](https://github.com/express-rate-limit/express-rate-limit) |
 | `fast-deep-equal` | `3.1.3` | MIT | Yes | [source](https://github.com/epoberezkin/fast-deep-equal) |
 | `fast-sha256` | `1.3.0` | Unlicense | Yes | [source](https://github.com/dchest/fast-sha256-js) |
-| `fast-uri` | `3.1.5` | BSD-3-Clause | Yes | [source](https://github.com/fastify/fast-uri) |
+| `fast-uri` | `3.1.9` | BSD-3-Clause | Yes | [source](https://github.com/fastify/fast-uri) |
 | `fflate` | `0.8.3` | MIT | Yes | [source](https://github.com/101arrowz/fflate) |
 | `finalhandler` | `2.1.1` | MIT | Yes | [source](pillarjs/finalhandler) |
 | `forwarded` | `0.2.0` | MIT | Yes | [source](jshttp/forwarded) |
@@ -97,7 +97,7 @@ The application itself is licensed under the MIT License; see `LICENSE`. Third-p
 | `is-promise` | `4.0.0` | MIT | Yes | [source](https://github.com/then/is-promise) |
 | `isexe` | `2.0.0` | ISC | Yes | [source](https://github.com/isaacs/isexe) |
 | `jose` | `6.2.18` | MIT | Yes | [source](panva/jose) |
-| `js-yaml` | `4.3.1` | MIT | Yes | [source](nodeca/js-yaml) |
+| `js-yaml` | `4.3.3` | MIT | Yes | [source](nodeca/js-yaml) |
 | `json-schema-to-ts` | `3.1.1` | MIT | Yes | [source](https://github.com/ThomasAribart/json-schema-to-ts) |
 | `json-schema-traverse` | `1.0.0` | MIT | Yes | [source](https://github.com/epoberezkin/json-schema-traverse) |
 | `json-schema-typed` | `8.0.2` | BSD-2-Clause | Yes | [source](https://github.com/RemyRylan/json-schema-typed) |
@@ -123,8 +123,8 @@ The application itself is licensed under the MIT License; see `LICENSE`. Third-p
 | `pdfjs-dist` | `5.4.624` | Apache-2.0 | Yes | [source](https://github.com/mozilla/pdf.js) |
 | `pkce-challenge` | `5.0.2` | MIT | Yes | [source](https://github.com/crouchcd/pkce-challenge) |
 | `proper-lockfile` | `4.1.2` | MIT | Yes | [source](https://github.com/moxystudio/node-proper-lockfile) |
-| `proxy-addr` | `2.0.7` | MIT | Yes | [source](jshttp/proxy-addr) |
-| `qs` | `6.15.3` | BSD-3-Clause | Yes | [source](https://github.com/ljharb/qs) |
+| `proxy-addr` | `2.0.8` | MIT | Yes | [source](jshttp/proxy-addr) |
+| `qs` | `6.17.2` | BSD-3-Clause | Yes | [source](https://github.com/ljharb/qs) |
 | `range-parser` | `1.3.0` | MIT | Yes | [source](jshttp/range-parser) |
 | `raw-body` | `3.0.2` | MIT | Yes | [source](stream-utils/raw-body) |
 | `require-from-string` | `2.0.2` | MIT | Yes | [source](floatdrop/require-from-string) |
@@ -154,7 +154,7 @@ The application itself is licensed under the MIT License; see `LICENSE`. Third-p
 | `vary` | `1.1.2` | MIT | Yes | [source](jshttp/vary) |
 | `which` | `2.0.2` | ISC | Yes | [source](https://github.com/isaacs/node-which) |
 | `wrappy` | `1.0.2` | ISC | Yes | [source](https://github.com/npm/wrappy) |
-| `ws` | `8.21.1` | MIT | Yes | [source](https://github.com/websockets/ws) |
+| `ws` | `8.23.2` | MIT | Yes | [source](https://github.com/websockets/ws) |
 | `zod` | `4.6.7` | MIT | Yes | [source](https://github.com/colinhacks/zod) |
 | `zod-to-json-schema` | `3.25.2` | ISC | Yes | [source](https://github.com/StefanTerdell/zod-to-json-schema) |
 
@@ -1288,7 +1288,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### body-parser 2.3.0
+### body-parser 2.4.0
 
 #### LICENSE
 
@@ -1519,7 +1519,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### content-type 2.0.0
+### content-type 2.1.0
 
 #### LICENSE
 
@@ -1636,7 +1636,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### cross-spawn 7.0.6
+### cross-spawn 7.1.2
 
 #### LICENSE
 
@@ -2151,7 +2151,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org>
 ```
 
-### fast-uri 3.1.5
+### fast-uri 3.1.9
 
 #### LICENSE
 
@@ -2748,7 +2748,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### js-yaml 4.3.1
+### js-yaml 4.3.3
 
 #### LICENSE
 
@@ -3669,7 +3669,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### proxy-addr 2.0.7
+### proxy-addr 2.0.8
 
 #### LICENSE
 
@@ -3698,7 +3698,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### qs 6.15.3
+### qs 6.17.2
 
 #### LICENSE.md
 
@@ -4512,7 +4512,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### ws 8.21.1
+### ws 8.23.2
 
 #### LICENSE
 

@@ -15,7 +15,7 @@ env:
   NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: "15000"
 
 concurrency:
-  group: nightly-security-V3
+  group: nightly-security-main
   cancel-in-progress: false
 
 jobs:

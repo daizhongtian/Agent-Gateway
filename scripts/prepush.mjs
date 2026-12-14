@@ -24,8 +24,8 @@ if (includePackaged) {
   );
 }
 
-console.log(`[prepush:v3] Starting ${steps.length} deterministic checks${includePackaged ? " including packaged apps" : ""}.`);
+console.log(`[prepush] Starting ${steps.length} deterministic checks${includePackaged ? " including packaged apps" : ""}.`);
 for (const [label, command, args] of steps) {
   await runCommand(command, args, { cwd: projectRoot, label });
 }
-console.log("\n[prepush:v3] All checks passed. The commit is ready to push.");
+console.log("\n[prepush] All checks passed. The commit is ready to push.");

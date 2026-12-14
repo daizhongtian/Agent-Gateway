@@ -2,9 +2,9 @@ name: Performance tests
 
 on:
   pull_request:
-    branches: [main, V3, V4]
+    branches: [main]
   push:
-    branches: [V3, V4]
+    branches: [main]
   schedule:
     - cron: "17 2 * * 1-6"
     - cron: "17 2 * * 0"

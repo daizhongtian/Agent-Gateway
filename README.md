@@ -30,7 +30,7 @@ Create model-bound Gateway keys and control their model, reasoning effort, speed
 
 ### Windows desktop
 
-1. Use the V4 installer or portable executable. If [GitHub Releases](https://github.com/daizhongtian/Agent-Gateway/releases/latest) still lists an earlier version, run the V4 branch from source as described below.
+1. Use the V4 installer or portable executable. If [GitHub Releases](https://github.com/daizhongtian/Agent-Gateway/releases/latest) still lists an earlier version, run the `main` branch from source as described below.
 2. The app starts in English. You can switch to Simplified Chinese on the welcome screen or in Settings. The app remembers your choice.
 3. Open **Setup guide**. For Codex, sign in to ChatGPT in your browser. For Claude, enter a Claude Console API key. Choose either provider to start.
 4. Choose a model, enable the local Host if prompted and select **Create read-only key**. Use a separate Gateway key for each client.

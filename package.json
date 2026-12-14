@@ -56,14 +56,14 @@
     "performance:fake-provider": "node performance-tests/fake-ai-provider.mjs",
     "ci:install": "node scripts/install-locked-dependencies.mjs",
     "ci:install:all": "node scripts/install-locked-dependencies.mjs --all",
-    "ci:prepush": "node scripts/prepush-v3.mjs",
+    "ci:prepush": "node scripts/prepush.mjs",
     "check": "node scripts/check-syntax.mjs",
     "build:icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-icon.ps1",
     "generate:notices": "node scripts/generate-third-party-notices.mjs",
     "check:release": "node scripts/check-release.mjs",
     "release:preflight": "npm run generate:notices && npm run check:release && npm run check",
-    "release:v3": "node scripts/publish-v3-release.mjs",
-    "release:v3:push": "node scripts/push-v3-release.mjs",
+    "release:publish": "node scripts/publish-release.mjs",
+    "release:push": "node scripts/push-release.mjs",
     "checksums": "node scripts/write-checksums.mjs",
     "dist": "npm run dist:all",
     "dist:portable": "npm run check:release && electron-builder --win portable --x64 --publish never",
@@ -78,11 +78,14 @@
     "fflate": "^0.8.3",
     "pdfjs-dist": "^5.4.624",
     "proper-lockfile": "4.1.2",
-    "ws": "8.21.1"
+    "ws": "8.23.2"
+  },
+  "overrides": {
+    "tar": "8.1.8"
   },
   "devDependencies": {
     "c8": "^12.0.0",
-    "electron": "43.1.1",
+    "electron": "43.9.2",
     "electron-builder": "26.15.3"
   },
   "engines": {

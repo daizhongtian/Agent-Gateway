@@ -39,23 +39,24 @@ test("Windows command shims run without enabling a general shell", () => {
   assert.deepEqual(normalizeSpawnCommand("npm", ["ci"], "linux"), { command: "npm", args: ["ci"] });
 });
 
-test("V3 exposes one-command pre-push and release flows", () => {
+test("main exposes one-command pre-push and release flows", () => {
   const packageJson = JSON.parse(read("package.json"));
-  assert.equal(packageJson.scripts["ci:prepush"], "node scripts/prepush-v3.mjs");
-  assert.equal(packageJson.scripts["release:v3:push"], "node scripts/push-v3-release.mjs");
-  assert.match(read("scripts/push-v3-release.mjs"), /prepush-v3\.mjs", "--packaged"/u);
-  assert.match(read("scripts/push-v3-release.mjs"), /git", \["push", "origin", "V3"\]/u);
+  assert.equal(packageJson.scripts["ci:prepush"], "node scripts/prepush.mjs");
+  assert.equal(packageJson.scripts["release:push"], "node scripts/push-release.mjs");
+  assert.match(read("scripts/push-release.mjs"), /prepush\.mjs", "--packaged"/u);
+  assert.match(read("scripts/push-release.mjs"), /git", \["push", "origin", "main"\]/u);
 });
 
-test("V3 push performance gate is isolated from historical runner variance", () => {
+test("main push performance gate is isolated from historical runner variance", () => {
   const workflow = read(".github/workflows/performance.yml");
+  assert.match(workflow, /push:\s+branches: \[main\]/u);
   assert.match(workflow, /github\.event_name \}\}" == "push"[\s\S]+npm run performance:smoke/u);
   assert.match(workflow, /PROFILE="\$\{\{ inputs\.profile \|\| 'normal' \}\}"/u);
   assert.match(workflow, /schedule:/u);
 });
 
 test("release monitoring retries GitHub infrastructure failures", () => {
-  const helper = read("scripts/publish-v3-release.mjs");
+  const helper = read("scripts/publish-release.mjs");
   assert.match(helper, /gh", \["auth", "token"\]/u);
   assert.match(helper, /\[500, 502, 503, 504\]/u);
   assert.match(helper, /AbortSignal\.timeout\(30_000\)/u);

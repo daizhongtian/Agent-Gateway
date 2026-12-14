@@ -30,7 +30,7 @@ V4 在 Windows 上集成 Codex SDK 和 Claude Agent SDK。应用按账号同步�
 
 ### Windows 桌面端
 
-1. 使用 V4 安装版或便携版。若 [GitHub Releases](https://github.com/daizhongtian/Agent-Gateway/releases/latest) 仍为旧版本，请按下文从 V4 分支运行。
+1. 使用 V4 安装版或便携版。若 [GitHub Releases](https://github.com/daizhongtian/Agent-Gateway/releases/latest) 仍为旧版本，请按下文从 `main` 分支运行。
 2. 首次启动默认使用英文。可在确认页或设置中切换为简体中文，程序会记住选择。
 3. 打开 **设置向导**，选择 Codex 并通过浏览器登录 ChatGPT，或选择 Claude 并输入 Claude Console API Key。任选一家即可。
 4. 选择模型，按提示开启本机 Host，点击 **创建只读密钥**。为每台调用设备分配独立的 Gateway Key。

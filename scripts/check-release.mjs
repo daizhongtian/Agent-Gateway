@@ -72,8 +72,8 @@ for (const script of [
   "dist:all",
   "check:release",
   "release:preflight",
-  "release:v3",
-  "release:v3:push",
+  "release:publish",
+  "release:push",
 ]) {
   assert.ok(packageJson.scripts?.[script], `missing npm script: ${script}`);
 }
@@ -86,9 +86,9 @@ for (const file of [
   ".github/workflows/ci.yml",
   ".github/workflows/release.yml",
   "scripts/install-locked-dependencies.mjs",
-  "scripts/prepush-v3.mjs",
-  "scripts/publish-v3-release.mjs",
-  "scripts/push-v3-release.mjs",
+  "scripts/prepush.mjs",
+  "scripts/publish-release.mjs",
+  "scripts/push-release.mjs",
 ]) {
   assert.ok(existsSync(fromRoot(file)), `missing release file: ${file}`);
 }
@@ -114,20 +114,20 @@ assert.match(
   "the packaged app smoke test must block release publication",
 );
 
-const releaseHelper = readFileSync(fromRoot("scripts/publish-v3-release.mjs"), "utf8");
+const releaseHelper = readFileSync(fromRoot("scripts/publish-release.mjs"), "utf8");
 for (const workflowName of ["CI", "Security gates", "Performance tests", "Release Windows app"]) {
-  assert.ok(releaseHelper.includes(`\"${workflowName}\"`), `release:v3 must verify ${workflowName}`);
+  assert.ok(releaseHelper.includes(`\"${workflowName}\"`), `release:publish must verify ${workflowName}`);
 }
-assert.ok(releaseHelper.includes("--verify-only"), "release:v3 must provide a read-only verification mode");
-assert.ok(releaseHelper.includes("/releases/latest"), "release:v3 must verify the public Latest Release");
-assert.ok(releaseHelper.includes('gh", ["auth", "token"]'), "release:v3 must reuse configured GitHub authentication");
-assert.ok(releaseHelper.includes("githubRequestAttempts"), "release:v3 must retry transient GitHub API failures");
+assert.ok(releaseHelper.includes("--verify-only"), "release:publish must provide a read-only verification mode");
+assert.ok(releaseHelper.includes("/releases/latest"), "release:publish must verify the public Latest Release");
+assert.ok(releaseHelper.includes('gh", ["auth", "token"]'), "release:publish must reuse configured GitHub authentication");
+assert.ok(releaseHelper.includes("githubRequestAttempts"), "release:publish must retry transient GitHub API failures");
 
 const performanceWorkflow = readFileSync(fromRoot(".github/workflows/performance.yml"), "utf8");
 assert.match(
   performanceWorkflow,
   /github\.event_name \}\}" == "push"[\s\S]+npm run performance:smoke/u,
-  "V3 pushes must use the isolated Fake Provider performance smoke gate",
+  "main pushes must use the isolated Fake Provider performance smoke gate",
 );
 
 const thirdPartyNotices = readFileSync(fromRoot("THIRD_PARTY_NOTICES.md"), "utf8");

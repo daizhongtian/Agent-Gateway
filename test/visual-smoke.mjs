@@ -211,13 +211,13 @@ try {
     "--no-default-browser-check",
     "--remote-debugging-port=0",
     `--user-data-dir=${profileDirectory}`,
-    handle.url,
+    "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
 
   const browserEndpoint = await devToolsEndpoint(chrome);
   const endpointUrl = new URL(browserEndpoint);
   const targets = await fetch(`http://${endpointUrl.host}/json/list`).then((response) => response.json());
-  const page = targets.find((target) => target.type === "page" && target.url.startsWith(handle.url));
+  const page = targets.find((target) => target.type === "page" && target.url === "about:blank");
   assert.ok(page?.webSocketDebuggerUrl, "The Codex page target was not found");
 
   cdp = createCdpClient(page.webSocketDebuggerUrl);
@@ -230,9 +230,11 @@ try {
     deviceScaleFactor: 1,
     mobile: false,
   });
+  const navigation = await cdp.send("Page.navigate", { url: handle.url });
+  assert.ok(!navigation.errorText, navigation.errorText);
   await waitForPageCondition(
     "document.readyState === 'complete' && Boolean(document.querySelector('#modelTrigger'))",
-    "the application renderer",
+    "the application renderer", 45_000,
   );
   await waitForPageCondition(
     "document.querySelector('#localTermsDialog')?.open === true",

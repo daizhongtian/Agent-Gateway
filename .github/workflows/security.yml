@@ -2,9 +2,9 @@ name: Security gates
 
 on:
   push:
-    branches: [main, V3, V4]
+    branches: [main]
   pull_request:
-    branches: [main, V3, V4]
+    branches: [main]
 
 permissions:
   contents: read
@@ -98,7 +98,8 @@ jobs:
       - name: Build Java for CodeQL
         if: matrix.language == 'java-kotlin'
         working-directory: platform/backend
-        run: ./mvnw -B -DskipTests package
+        # CodeQL only needs a compile. Use the runner Maven to avoid a second wrapper download.
+        run: mvn -B -DskipTests package
 
       - name: Analyze
         uses: github/codeql-action/analyze@f52b05f4acaaa234e44466e66d29050e135ea9ef # v4.36.0

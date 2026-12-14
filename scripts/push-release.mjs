@@ -17,9 +17,9 @@ function git(args, { allowFailure = false } = {}) {
   return { status: result.status ?? 1, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
 
-function assertCommittedV3() {
+function assertCommittedMain() {
   const branch = git(["branch", "--show-current"]).stdout;
-  if (branch !== "V3") throw new Error(`One-command release must run from V3, not ${branch || "detached HEAD"}`);
+  if (branch !== "main") throw new Error(`One-command release must run from main, not ${branch || "detached HEAD"}`);
   const changes = git(["status", "--porcelain", "--untracked-files=no"]).stdout;
   if (changes) throw new Error(`Commit tracked changes before releasing:\n${changes}`);
   if (!/^\d+\.\d+\.\d+$/u.test(packageJson.version)) throw new Error(`Invalid stable version: ${packageJson.version}`);
@@ -27,9 +27,9 @@ function assertCommittedV3() {
 
 function assertNoDivergenceOrReusedTag() {
   const head = git(["rev-parse", "HEAD"]).stdout;
-  const counts = git(["rev-list", "--left-right", "--count", `origin/V3...${head}`]).stdout.split(/\s+/u).map(Number);
+  const counts = git(["rev-list", "--left-right", "--count", `origin/main...${head}`]).stdout.split(/\s+/u).map(Number);
   const [behind, ahead] = counts;
-  if (behind > 0) throw new Error(`Local V3 is behind origin/V3 by ${behind} commit(s); update it before releasing.`);
+  if (behind > 0) throw new Error(`Local main is behind origin/main by ${behind} commit(s); update it before releasing.`);
 
   const remoteTag = git(["ls-remote", "--tags", "origin", `refs/tags/${tag}`]).stdout;
   if (remoteTag) {
@@ -38,34 +38,34 @@ function assertNoDivergenceOrReusedTag() {
       throw new Error(`${tag} already belongs to another commit. Bump package.json and package-lock.json before pushing.`);
     }
   }
-  console.log(`[release:v3:push] V3 is ${ahead} commit(s) ahead; version ${packageJson.version} is safe to validate.`);
+  console.log(`[release:push] main is ${ahead} commit(s) ahead; version ${packageJson.version} is safe to validate.`);
 }
 
 async function main() {
-  assertCommittedV3();
-  await runCommand("git", ["fetch", "origin", "V3", "--tags"], {
+  assertCommittedMain();
+  await runCommand("git", ["fetch", "origin", "main", "--tags"], {
     cwd: projectRoot,
-    label: "Refresh origin/V3 and release tags",
+    label: "Refresh origin/main and release tags",
     networkRetries: 2,
   });
   assertNoDivergenceOrReusedTag();
-  await runCommand(process.execPath, ["scripts/prepush-v3.mjs", "--packaged"], {
+  await runCommand(process.execPath, ["scripts/prepush.mjs", "--packaged"], {
     cwd: projectRoot,
     label: "Run complete local release candidate checks",
   });
-  assertCommittedV3();
-  await runCommand("git", ["push", "origin", "V3"], {
+  assertCommittedMain();
+  await runCommand("git", ["push", "origin", "main"], {
     cwd: projectRoot,
-    label: "Push validated V3 commit",
+    label: "Push validated main commit",
     networkRetries: 2,
   });
-  await runCommand(process.execPath, ["scripts/publish-v3-release.mjs"], {
+  await runCommand(process.execPath, ["scripts/publish-release.mjs"], {
     cwd: projectRoot,
     label: "Wait for GitHub gates and publish the release",
   });
 }
 
 main().catch((error) => {
-  console.error(`\n[release:v3:push] ${error.message}`);
+  console.error(`\n[release:push] ${error.message}`);
   process.exitCode = 1;
 });
