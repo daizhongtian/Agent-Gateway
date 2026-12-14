@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocket, WebSocketServer } from "ws";
 import { ApiKeyStore } from "./api-key-store.js";
+import { KeyAccounting } from "./key-accounting.js";
 import { canAccessOwner, createAuth, hasScope } from "./auth.js";
 import { isLoopbackHost, loadServerConfig } from "./config.js";
 import { asyncRoute, HttpError } from "./errors.js";
@@ -254,7 +255,6 @@ export function createServerApp(options = {}) {
       CLAUDE_CONFIG_DIR: options.claudeConfigDir,
     } : {},
   });
-  const usageStore = options.usageStore ?? new UsageStore({ filePath: config.usageStorePath });
   const apiKeyStore = options.apiKeyStore ?? new ApiKeyStore({
     filePath: config.apiKeyStorePath,
     secretProtector: options.apiKeySecretProtector,
@@ -262,6 +262,21 @@ export function createServerApp(options = {}) {
   });
   apiKeyStore.purgeRevoked();
   apiKeyStore.purgeExpired();
+  const usageStore = options.usageStore ?? new UsageStore({
+    filePath: config.usageStorePath,
+    inactiveCredentials: (ids) => apiKeyStore.inactiveCredentialIds(ids),
+  });
+  const accounting = new KeyAccounting(apiKeyStore);
+  const retryAccounting = () => {
+    try {
+      accounting.flush();
+      return true;
+    } catch (error) {
+      logger.error?.("[server] Gateway Key accounting recovery deferred", error);
+      return false;
+    }
+  };
+  retryAccounting();
   const attachmentStore = options.attachmentStore ?? options.imageStore ?? new AttachmentUploadStore({
     root: config.attachmentUploadRoot,
     maxBytes: config.maxFileBytes,
@@ -270,7 +285,6 @@ export function createServerApp(options = {}) {
     maxTotalBytes: config.maxTaskAttachmentBytes,
     ttlMs: config.attachmentUploadTtlMs,
   });
-  const pendingCredentialUsage = [];
   const taskManager = options.taskManager ?? new TaskManager({
     runner,
     projects: projectRegistry,
@@ -285,15 +299,7 @@ export function createServerApp(options = {}) {
     requireExplicitProject: config.authMode === "token",
     scratchRoot: config.scratchRoot,
     usageStore,
-    onTaskFinished: (task) => {
-      if (!task.credentialId) return;
-      try {
-        apiKeyStore.recordTokens(task.credentialId, task, task.credentialReservationId);
-      } catch (error) {
-        pendingCredentialUsage.push(task);
-        throw error;
-      }
-    },
+    onTaskFinished: (task) => accounting.settle(task.credentialId, task, task.credentialReservationId),
     attachmentStore,
     logger,
   });
@@ -362,6 +368,7 @@ export function createServerApp(options = {}) {
     return { cancelledTasks, closedConnections };
   };
   const revalidateCredentials = () => {
+    retryAccounting();
     try {
       for (const expired of apiKeyStore.purgeExpired()) {
         destroyCredentialResources(expired.id, {
@@ -526,7 +533,8 @@ export function createServerApp(options = {}) {
 
   const gatewaySnapshot = (details = {}) => ({
     ...apiKeyStore.gatewayStatus(),
-    activeTasks: taskManager.activeCredentialIds().size,
+    activeTasks: taskManager.activeCredentialTaskCount(),
+    activeKeys: taskManager.activeCredentialIds().size,
     activeConnections: [...credentialSockets.values()].reduce((total, sockets) => total + sockets.size, 0)
       + [...credentialStreams.values()].reduce((total, streams) => total + streams.size, 0),
     ...details,
@@ -628,16 +636,8 @@ export function createServerApp(options = {}) {
   };
 
   const createTaskForRequest = (request, input, options = {}) => {
-    if (request.auth.credentialId && pendingCredentialUsage.length) {
-      for (let index = 0; index < pendingCredentialUsage.length;) {
-        const pending = pendingCredentialUsage[index];
-        try {
-          apiKeyStore.recordTokens(pending.credentialId, pending, pending.credentialReservationId);
-          pendingCredentialUsage.splice(index, 1);
-        } catch {
-          throw new HttpError(503, "API_KEY_ACCOUNTING_UNAVAILABLE", "Gateway Key usage accounting is temporarily unavailable.");
-        }
-      }
+    if (request.auth.credentialId && !retryAccounting()) {
+      throw new HttpError(503, "API_KEY_ACCOUNTING_UNAVAILABLE", "Gateway Key usage accounting is temporarily unavailable.");
     }
     const taskInput = taskInputForPrincipal(input, request.auth, providerModels.resolve);
     const permission = normalizePermission(taskInput?.permission ?? taskInput?.sandboxMode ?? "workspace-write");
@@ -672,7 +672,7 @@ export function createServerApp(options = {}) {
       });
     } catch (error) {
       if (request.auth.credentialId && reservationId) {
-        apiKeyStore.releaseTaskReservation(request.auth.credentialId, reservationId);
+        accounting.settle(request.auth.credentialId, null, reservationId);
       }
       throw error;
     }

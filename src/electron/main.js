@@ -19,10 +19,8 @@ import {
 } from "./desktop-port.js";
 import { createDiagnosticsReport } from "./diagnostics.js";
 import { DesktopUpdater, detectUpdateMode } from "./desktop-updater.js";
-import { LanShare } from "./lan-share.js";
-import { requireLocalGateway } from "./model-share-proxy.js";
-import { TailscaleShare } from "./tailscale-share.js";
-import { checkOnlineHost, checkOnlineHostWithRepair } from "./online-host-checker.js";
+import { createApiSharing } from "./api-sharing.js";
+import { checkOnlineHost } from "./online-host-checker.js";
 import { downloadPortableUpdate } from "./portable-update.js";
 import { checkForUpdates } from "./update-checker.js";
 import { PlatformClient, PlatformRequestError } from "./platform-client.js";
@@ -31,10 +29,6 @@ import { runPlatformBrowserAuthorization } from "./platform-browser-auth.js";
 import { RelayAgent } from "./relay-agent.js";
 import { protectProcessLoggingStreams } from "./process-stream-errors.js";
 import { waitForShutdown } from "./shutdown.js";
-import {
-  serializeTailscaleError,
-  TailscaleFunnelController,
-} from "./tailscale-funnel.js";
 import {
   DEFAULT_DESKTOP_PREFERENCES,
   loadDesktopPreferences,
@@ -60,11 +54,6 @@ const SDK_SMOKE_TEST = process.env.CODEX_DESKTOP_SDK_SMOKE_TEST === "1";
 const SMOKE_TEST = process.env.CODEX_DESKTOP_SMOKE_TEST === "1" || SDK_SMOKE_TEST;
 const TEST_USER_DATA = process.env.CODEX_DESKTOP_TEST_USER_DATA;
 const LEGACY_USER_DATA_DIRECTORY = "codex-control-center";
-const TAILSCALE_PROVIDER = Object.freeze({
-  id: "tailscale-funnel",
-  label: "Tailscale Funnel",
-  forcePublicDns: true,
-});
 const { autoUpdater } = electronUpdater;
 
 protectProcessLoggingStreams();
@@ -94,11 +83,11 @@ let platformClient = null;
 let platformWork = Promise.resolve();
 let sharingWork = Promise.resolve();
 let platformBrowserLoginAction = null;
-const lanShare = new LanShare();
-const tailscaleShare = new TailscaleShare();
-let tailscaleFunnelAction = null;
-const tailscaleFunnel = new TailscaleFunnelController();
-const tailscalePublicHostnames = new Set();
+const sharing = createApiSharing({
+  gateway: () => serverHandle,
+  platform: () => platformClient.status(),
+  suspendRelay: stopRelayInBackground,
+});
 let tray = null;
 let trayNoticeShown = false;
 let isQuitting = false;
@@ -120,18 +109,6 @@ function activeDesktopPort() {
   } catch {
     return null;
   }
-}
-
-function rememberTailscaleHostname(status) {
-  const hostname = String(status?.dnsName ?? "").trim().toLowerCase().replace(/\.$/, "");
-  if (hostname.endsWith(".ts.net") && hostname.length <= 253) {
-    tailscalePublicHostnames.add(hostname);
-  }
-  return Object.freeze({
-    ...status,
-    providerId: TAILSCALE_PROVIDER.id,
-    providerLabel: TAILSCALE_PROVIDER.label,
-  });
 }
 
 function platformCorsOrigins(baseUrl) {
@@ -165,7 +142,7 @@ function createPlatformClient(connection) {
     localPortProvider: activeDesktopPort,
     relayAgent: new RelayAgent({
       ca,
-      resolveGatewayKey: (token) => serverHandle?.apiKeyStore.resolve(token),
+      resolveGatewayKey: (token) => sharing.allowRelay() && serverHandle?.apiKeyStore.resolve(token),
     }),
   });
 }
@@ -186,30 +163,6 @@ function runSharingWork(action) {
   });
   sharingWork = work.catch(() => {});
   return work;
-}
-
-async function stopDesktopSharing() {
-  const [, tailscale] = await Promise.all([lanShare.stop(), tailscaleShare.stop()]);
-  return tailscale;
-}
-
-async function stopGatewayFunnel() {
-  const port = activeDesktopPort();
-  if (!port) return;
-  const status = await tailscaleFunnel.status(port);
-  if (!status.active) {
-    if (status.connected && status.error) {
-      throw Object.assign(new Error("Could not verify the current Tailscale Funnel configuration."), { code: "SHARING_STOP_FAILED" });
-    }
-    return;
-  }
-  if (!status.publicUrl || new URL(status.publicUrl).port || status.hasOtherHandlers) {
-    throw Object.assign(new Error("A custom Tailscale Funnel must be stopped before switching sharing modes."), { code: "SHARING_STOP_FAILED" });
-  }
-  const stopped = await tailscaleFunnel.disable(port);
-  if (stopped.active || (stopped.connected && stopped.error)) {
-    throw Object.assign(new Error("Could not stop the Gateway's Tailscale Funnel."), { code: "SHARING_STOP_FAILED" });
-  }
 }
 
 function platformFailure(status, error) {
@@ -397,16 +350,25 @@ function quitFromTray() {
   app.quit();
 }
 
+function uiText(english, chinese) {
+  return desktopPreferences.language === "zh" ? chinese : english;
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: uiText("Open Agent Gateway", "打开控制台"), click: focusMainWindow },
+    { type: "separator" },
+    { label: uiText("Quit", "退出程序"), click: quitFromTray },
+  ]));
+}
+
 function ensureTray() {
   if (tray) return true;
   try {
     tray = new Tray(trayIconPath());
     tray.setToolTip("Agent Gateway");
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "打开控制台 / Open", click: focusMainWindow },
-      { type: "separator" },
-      { label: "退出程序 / Quit", click: quitFromTray },
-    ]));
+    updateTrayMenu();
     tray.on("click", focusMainWindow);
     tray.on("double-click", focusMainWindow);
     return true;
@@ -421,8 +383,8 @@ function showTrayNotice() {
   if (!tray || trayNoticeShown || typeof tray.displayBalloon !== "function") return;
   trayNoticeShown = true;
   tray.displayBalloon({
-    title: "Agent Gateway 仍在运行",
-    content: "Host 与本地 API 保持在线；从托盘打开控制台或退出程序。",
+    title: uiText("Agent Gateway is still running", "Agent Gateway 仍在运行"),
+    content: uiText("The local API is still online. Use the tray icon to open Agent Gateway or quit.", "Host 与本地 API 保持在线；从托盘打开控制台或退出程序。"),
   });
 }
 
@@ -626,8 +588,8 @@ function registerIpcHandlers() {
     assertTrustedRenderer(event);
     const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const options = {
-      title: "选择 Codex 项目文件夹",
-      buttonLabel: "选择项目",
+      title: uiText("Select a Codex project folder", "选择 Codex 项目文件夹"),
+      buttonLabel: uiText("Select project", "选择项目"),
       properties: ["openDirectory", "createDirectory", "dontAddToRecent"],
     };
     const result = owner
@@ -656,6 +618,14 @@ function registerIpcHandlers() {
   ipcMain.handle("desktop:get-preferences", (event) => {
     assertTrustedRenderer(event);
     return desktopPreferencesForRenderer();
+  });
+
+  ipcMain.handle("desktop:set-interface-language", (event, language) => {
+    assertTrustedRenderer(event);
+    if (language !== "en" && language !== "zh") throw new Error("Unsupported interface language.");
+    if (desktopPreferences.language === language) return;
+    desktopPreferences = saveDesktopPreferences(app.getPath("userData"), { ...desktopPreferences, language });
+    updateTrayMenu();
   });
 
   ipcMain.handle("desktop:set-minimize-to-tray", (event, enabled) => {
@@ -706,67 +676,25 @@ function registerIpcHandlers() {
     return runPlatformWork((client) => configurePlatformConnection(client, settings));
   });
 
-  ipcMain.handle("desktop:get-lan-sharing", (event) => {
+  ipcMain.handle("desktop:get-api-sharing", (event, inspect) => {
     assertTrustedRenderer(event);
-    return lanShare.status();
+    return runSharingWork(() => sharing.snapshot(inspect === true));
   });
 
-  ipcMain.handle("desktop:start-lan-sharing", async (event, address) => {
+  ipcMain.handle("desktop:start-lan-sharing", (event, address) => {
     assertTrustedRenderer(event);
     if (typeof address !== "string" || address.length > 15) throw new Error("Invalid LAN address.");
-    return runSharingWork(async () => {
-      let account;
-      let tailscale;
-      try {
-        requireLocalGateway(serverHandle);
-        await stopGatewayFunnel();
-        account = stopRelayInBackground();
-        tailscale = await tailscaleShare.stop();
-        const lan = await lanShare.start({ address, gateway: serverHandle });
-        return { lan, tailscale, account };
-      } catch (error) {
-        return { lan: lanShare.status(), tailscale, account, error: { code: error.code || "LAN_START_FAILED" } };
-      }
-    });
-  });
-
-  ipcMain.handle("desktop:get-tailscale-sharing", (event) => {
-    assertTrustedRenderer(event);
-    return tailscaleShare.status();
+    return runSharingWork(() => sharing.change("lan", address));
   });
 
   ipcMain.handle("desktop:start-tailscale-sharing", (event) => {
     assertTrustedRenderer(event);
-    return runSharingWork(async () => {
-      let account;
-      try {
-        requireLocalGateway(serverHandle);
-        const status = await tailscaleShare.status();
-        if (!status.connected) return { tailscale: status, error: status.error };
-        if (status.active) return { lan: lanShare.status(), tailscale: status };
-        await stopGatewayFunnel();
-        account = stopRelayInBackground();
-        await lanShare.stop();
-        const tailscale = await tailscaleShare.start(serverHandle);
-        return { lan: lanShare.status(), tailscale, account };
-      } catch (error) {
-        return { lan: lanShare.status(), account, error: { code: error.code || "TAILSCALE_SERVE_NOT_READY" } };
-      }
-    });
+    return runSharingWork(() => sharing.change("tailscale"));
   });
 
-  ipcMain.handle("desktop:stop-api-sharing", async (event) => {
+  ipcMain.handle("desktop:stop-api-sharing", (event) => {
     assertTrustedRenderer(event);
-    return runSharingWork(async () => {
-      const account = stopRelayInBackground();
-      const tailscale = await stopDesktopSharing();
-      try {
-        await stopGatewayFunnel();
-        return { lan: lanShare.status(), tailscale, account };
-      } catch {
-        return { lan: lanShare.status(), tailscale, account, error: { code: "SHARING_STOP_FAILED" } };
-      }
-    });
+    return runSharingWork(() => sharing.change("local"));
   });
 
   ipcMain.handle("desktop:platform-browser-login", (event) => {
@@ -799,14 +727,12 @@ function registerIpcHandlers() {
         if (enabled && serverHandle?.apiKeyStore.gatewayStatus().enabled !== true) {
           throw new PlatformRequestError(503, "LOCAL_GATEWAY_DISABLED", "Enable the local Gateway before sharing.");
         }
-        if (enabled) {
-          await stopGatewayFunnel();
-          await stopDesktopSharing();
-        }
         const status = await client.setOnline(enabled);
         if (!enabled) return status;
         if (!status.online) throw new PlatformRequestError(503, "RELAY_NOT_READY", "The Relay did not report this desktop online.");
-        return await verifiedPlatformAccountStatus(client, { status, disableOnFailure: true });
+        const account = await verifiedPlatformAccountStatus(client, { status, disableOnFailure: true });
+        if (account.online && account.verification?.ok) await sharing.activateRelay();
+        return account;
       } catch (error) {
         const status = enabled ? await stopPlatformSharing(client) : client.status();
         return { ...status, online: false, verification: null, error: platformError(error) };
@@ -840,9 +766,9 @@ function registerIpcHandlers() {
     assertTrustedRenderer(event);
     const date = new Date().toISOString().slice(0, 10);
     const result = await showSaveDialog({
-      title: "导出 Agent Gateway 备份 / Export backup",
+      title: uiText("Export Agent Gateway backup", "导出 Agent Gateway 备份"),
       defaultPath: path.join(app.getPath("documents"), `Agent-Gateway-backup-${date}.json`),
-      filters: [{ name: "Agent Gateway backup", extensions: ["json"] }],
+      filters: [{ name: uiText("Agent Gateway backup", "Agent Gateway 备份"), extensions: ["json"] }],
       properties: ["createDirectory", "showOverwriteConfirmation"],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
@@ -858,8 +784,8 @@ function registerIpcHandlers() {
   ipcMain.handle("desktop:import-user-data", async (event) => {
     assertTrustedRenderer(event);
     const selected = await showOpenDialog({
-      title: "恢复 Agent Gateway 备份 / Restore backup",
-      filters: [{ name: "Agent Gateway backup", extensions: ["json"] }],
+      title: uiText("Restore Agent Gateway backup", "恢复 Agent Gateway 备份"),
+      filters: [{ name: uiText("Agent Gateway backup", "Agent Gateway 备份"), extensions: ["json"] }],
       properties: ["openFile", "dontAddToRecent"],
     });
     const filePath = selected.canceled ? null : selected.filePaths[0];
@@ -867,10 +793,13 @@ function registerIpcHandlers() {
     const snapshot = readBackupFile(filePath);
     const confirmation = await showMessageBox({
       type: "warning",
-      title: "恢复备份 / Restore backup",
-      message: "恢复后应用将自动重启。当前 API Key 与用量数据会先保存为回滚副本。",
-      detail: `Backup version: ${snapshot.appVersion}\nCreated: ${snapshot.createdAt}\n\nEncrypted API keys may only be readable by the compatible Windows user profile that created them.`,
-      buttons: ["恢复并重启", "取消"],
+      title: uiText("Restore backup", "恢复备份"),
+      message: uiText("The app will save a copy of your current API keys and usage data before restoring the backup. It will then restart.", "恢复后应用将自动重启。当前 API Key 与用量数据会先保存为回滚副本。"),
+      detail: uiText(
+        `Backup version: ${snapshot.appVersion}\nCreated: ${snapshot.createdAt}\n\nEncrypted API keys may only be readable by the compatible Windows user profile that created them.`,
+        `备份版本 ${snapshot.appVersion}\n创建时间 ${snapshot.createdAt}\n\n加密的 API Key 可能只能由创建备份时的 Windows 用户读取。`,
+      ),
+      buttons: [uiText("Restore and restart", "恢复并重启"), uiText("Cancel", "取消")],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -910,7 +839,7 @@ function registerIpcHandlers() {
     assertTrustedRenderer(event);
     const date = new Date().toISOString().replace(/[:.]/g, "-");
     const result = await showSaveDialog({
-      title: "导出诊断报告 / Export diagnostics",
+      title: uiText("Export diagnostics", "导出诊断报告"),
       defaultPath: path.join(app.getPath("documents"), `Agent-Gateway-diagnostics-${date}.json`),
       filters: [{ name: "JSON", extensions: ["json"] }],
       properties: ["createDirectory", "showOverwriteConfirmation"],
@@ -954,22 +883,6 @@ function registerIpcHandlers() {
     return desktopUpdater.install();
   });
 
-  ipcMain.handle("desktop:get-tailscale-funnel-status", async (event) => {
-    assertTrustedRenderer(event);
-    const port = activeDesktopPort();
-    if (!port) {
-      return {
-        installed: false,
-        connected: false,
-        active: false,
-        online: false,
-        message: "本地 API 尚未启动，无法检查公网 Host。",
-        error: { code: "DESKTOP_SERVER_OFFLINE", message: "本地 API 尚未启动。", actionUrl: null },
-      };
-    }
-    return rememberTailscaleHostname(await tailscaleFunnel.status(port));
-  });
-
   ipcMain.handle("desktop:check-online-host", async (event, providerId) => {
     assertTrustedRenderer(event);
     const port = activeDesktopPort();
@@ -997,86 +910,7 @@ function registerIpcHandlers() {
         });
       });
     }
-    if (providerId !== TAILSCALE_PROVIDER.id) {
-      return {
-        ok: false,
-        online: false,
-        apiReady: false,
-        checkedAt: new Date().toISOString(),
-        providerId: String(providerId ?? ""),
-        providerLabel: null,
-        baseUrl: null,
-        latencyMs: 0,
-        requestId: null,
-        checks: [],
-        error: { code: "ONLINE_HOST_PROVIDER_UNKNOWN", message: "无法识别指定的公网 Host 渠道。" },
-      };
-    }
-    const status = rememberTailscaleHostname(await tailscaleFunnel.status(port));
-    if (!status.active || !status.baseUrl) {
-      return {
-        ok: false,
-        online: false,
-        apiReady: false,
-        checkedAt: new Date().toISOString(),
-        providerId: status.providerId,
-        providerLabel: status.providerLabel,
-        baseUrl: status.baseUrl,
-        latencyMs: 0,
-        requestId: null,
-        checks: [],
-        error: { code: "ONLINE_HOST_INACTIVE", message: status.message || "公网 Host 尚未开启。" },
-      };
-    }
-    return checkOnlineHostWithRepair({ ...TAILSCALE_PROVIDER, baseUrl: status.baseUrl }, {
-      repair: async () => {
-        if (tailscaleFunnelAction) {
-          throw new Error("另一个公网 Host 操作正在进行，请稍后重试。");
-        }
-        const action = runSharingWork(() => {
-          if (lanShare.status().active || tailscaleShare.active || platformClient.status().sharingRequested) {
-            throw new Error("A different sharing mode is active.");
-          }
-          return tailscaleFunnel.repair(port);
-        });
-        tailscaleFunnelAction = action;
-        try {
-          return rememberTailscaleHostname(await action);
-        } finally {
-          tailscaleFunnelAction = null;
-        }
-      },
-    });
-  });
-
-  ipcMain.handle("desktop:set-tailscale-funnel-enabled", async (event, enabled) => {
-    assertTrustedRenderer(event);
-    if (typeof enabled !== "boolean") {
-      return { ok: false, error: { code: "INVALID_FUNNEL_STATE", message: "公网 Host 状态无效。", actionUrl: null } };
-    }
-    if (tailscaleFunnelAction) {
-      return { ok: false, error: { code: "FUNNEL_ACTION_PENDING", message: "另一个公网 Host 操作正在进行。", actionUrl: null } };
-    }
-    const port = activeDesktopPort();
-    if (!port) {
-      return { ok: false, error: { code: "DESKTOP_SERVER_OFFLINE", message: "本地 API 尚未启动。", actionUrl: null } };
-    }
-    const action = runSharingWork(async () => {
-      if (!enabled) return tailscaleFunnel.disable(port);
-      requireLocalGateway(serverHandle);
-      stopRelayInBackground();
-      await stopDesktopSharing();
-      requireLocalGateway(serverHandle);
-      return tailscaleFunnel.enable(port);
-    });
-    tailscaleFunnelAction = action;
-    try {
-      return { ok: true, status: rememberTailscaleHostname(await action) };
-    } catch (error) {
-      return { ok: false, error: serializeTailscaleError(error) };
-    } finally {
-      tailscaleFunnelAction = null;
-    }
+    return { ok: false, online: false, error: { code: "ONLINE_HOST_PROVIDER_UNKNOWN" } };
   });
 }
 
@@ -1103,7 +937,7 @@ async function startEmbeddedServer() {
   }
   const desktopSessionToken = randomBytes(32).toString("base64url");
   if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error("Windows 安全存储不可用，无法安全保存可查看的 API Key。");
+    throw new Error(uiText("Windows secure storage is unavailable. The app cannot securely save API keys.", "Windows 安全存储不可用，无法安全保存可查看的 API Key。"));
   }
   const apiKeySecretProtector = Object.freeze({
     name: "electron-safe-storage",
@@ -1116,7 +950,7 @@ async function startEmbeddedServer() {
   });
   const protectorProbe = `ccc_live_${randomBytes(32).toString("base64url")}`;
   if (apiKeySecretProtector.decrypt(apiKeySecretProtector.encrypt(protectorProbe)) !== protectorProbe) {
-    throw new Error("Windows 安全存储自检失败，无法安全恢复 API Key。");
+    throw new Error(uiText("Windows secure storage failed its self-test. The app cannot safely recover API keys.", "Windows 安全存储自检失败，无法安全恢复 API Key。"));
   }
   const startServer = (listenPort) => serverModule.startServer({
     host: LOOPBACK_HOST,
@@ -1129,7 +963,6 @@ async function startEmbeddedServer() {
     claudeConfigDir: path.join(app.getPath("userData"), "claude-runtime"),
     desktopSessionToken,
     corsOrigins: platformCorsOrigins(platformClient.baseUrl),
-    isAllowedHost: (hostname) => tailscalePublicHostnames.has(hostname),
     onDesktopOpen: focusMainWindow,
     onDesktopStatus: async () => {
       const readiness = latestReadiness ?? await checkCodexReadiness();
@@ -1188,7 +1021,7 @@ async function startEmbeddedServer() {
 
 async function stopEmbeddedServer(handle) {
   if (!handle) return;
-  await stopDesktopSharing();
+  await sharing.stopPrivate();
 
   if (typeof handle.close === "function") {
     await handle.close();
@@ -1271,7 +1104,7 @@ async function createMainWindow(applicationUrl, desktopSessionToken) {
   window.webContents.on("render-process-gone", (_event, details) => {
     console.error("[electron] 渲染进程异常退出", details);
     if (!shutdownStarted) {
-      dialog.showErrorBox("Codex 界面异常", "渲染进程已退出，请重新启动应用。");
+      dialog.showErrorBox(uiText("Agent Gateway window closed unexpectedly", "Agent Gateway 界面异常"), uiText("Please restart Agent Gateway.", "渲染进程已退出，请重新启动应用。"));
     }
   });
 
@@ -1358,9 +1191,8 @@ async function bootstrap() {
       }
     })
     .catch((error) => console.warn("[electron] 无法恢复 Online Host Relay", error?.code || error?.name));
-  void tailscaleFunnel.status(activeDesktopPort())
-    .then(rememberTailscaleHostname)
-    .catch((error) => console.warn("[electron] 无法预加载 Tailscale 公网 Host 名称", error));
+  if (!SMOKE_TEST) void runSharingWork(() => sharing.inspectLegacy())
+    .catch((error) => console.warn("[electron] Could not inspect legacy sharing", error?.code));
   if (SDK_SMOKE_TEST) {
     const readiness = await checkCodexReadiness();
     if (readiness.runtime?.status !== "available") {
@@ -1413,8 +1245,8 @@ async function reportStartupFailure(cause) {
   }
 
   dialog.showErrorBox(
-    "Agent Gateway 启动失败",
-    `${error.message}\n\n请确认依赖已安装、Codex 已登录，并检查终端日志。`,
+    uiText("Agent Gateway could not start", "Agent Gateway 启动失败"),
+    error.message + "\n\n" + uiText("Check the application logs for details.", "请查看应用日志了解详情。"),
   );
   app.exit(1);
 }

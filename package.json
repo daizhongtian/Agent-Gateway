@@ -1,7 +1,7 @@
 {
   "name": "agent-gateway",
-  "version": "3.0.16",
-  "description": "Windows desktop gateway and local HTTP API for coding agents; the current provider is the OpenAI Codex SDK",
+  "version": "4.0.1",
+  "description": "Windows desktop gateway and local model API for the Codex SDK and Claude Agent SDK",
   "author": {
     "name": "Agent Gateway Contributors",
     "url": "https://github.com/daizhongtian/Agent-Gateway"
@@ -91,6 +91,10 @@
   "build": {
     "appId": "com.daizhongtian.codexcontrolcenter",
     "productName": "Agent Gateway",
+    "electronLanguages": [
+      "en-US",
+      "zh-CN"
+    ],
     "copyright": "Copyright © 2026 Agent Gateway Contributors",
     "directories": {
       "buildResources": "build",
@@ -99,6 +103,7 @@
     "files": [
       "src/**/*",
       "public/**/*",
+      "!public/generated-i18n*.js",
       "package.json",
       "README.md",
       "LICENSE",

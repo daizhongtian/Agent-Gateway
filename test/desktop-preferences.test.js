@@ -25,6 +25,16 @@ test("desktop preferences default to normal window closing", () => {
   assert.deepEqual(normalizeDesktopPreferences({ minimizeToTray: true, port: 0 }), { minimizeToTray: true, port: 4310 });
 });
 
+test("a desktop language choice survives a port change and other languages are ignored", (t) => {
+  const root = temporaryUserData(t);
+  for (const language of ["en", "zh"]) {
+    saveDesktopPreferences(root, { language, port: 4310 });
+    saveDesktopPreferences(root, { ...loadDesktopPreferences(root), port: 4312 });
+    assert.equal(loadDesktopPreferences(root).language, language);
+  }
+  assert.deepEqual(normalizeDesktopPreferences({ language: "ko" }), DEFAULT_DESKTOP_PREFERENCES);
+});
+
 test("minimize-to-tray preferences persist and malformed files fail closed", (t) => {
   const root = temporaryUserData(t);
   assert.deepEqual(loadDesktopPreferences(root), DEFAULT_DESKTOP_PREFERENCES);

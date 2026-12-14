@@ -288,6 +288,14 @@ export class TaskManager {
     return cancelled;
   }
 
+  activeCredentialTaskCount() {
+    let count = 0;
+    for (const task of this.tasks.values()) {
+      if (task.credentialId && !TERMINAL.has(task.status)) count++;
+    }
+    return count;
+  }
+
   activeCredentialIds() {
     const credentialIds = new Set();
     for (const task of this.tasks.values()) {
@@ -399,18 +407,19 @@ export class TaskManager {
   }
 
   #recordUsageFinished(task) {
-    if (this.usageStore) {
-      try {
-        this.usageStore.recordFinished(task, task.usageGeneration);
-      } catch (error) {
-        this.logger.error?.(`[task ${task.id}] usage completion could not be recorded`, error);
-      }
-    }
+    // Settle (or durably queue) the key debit before publishing dashboard totals.
     if (this.onTaskFinished) {
       try {
         this.onTaskFinished(task);
       } catch (error) {
         this.logger.error?.(`[task ${task.id}] credential usage could not be recorded`, error);
+      }
+    }
+    if (this.usageStore) {
+      try {
+        this.usageStore.recordFinished(task, task.usageGeneration);
+      } catch (error) {
+        this.logger.error?.(`[task ${task.id}] usage completion could not be recorded`, error);
       }
     }
   }

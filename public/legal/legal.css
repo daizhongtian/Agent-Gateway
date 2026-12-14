@@ -27,3 +27,6 @@ code { padding: 2px 5px; color: #cee4d8; background: #0d1b16; border: 1px solid 
 .english-summary .number { position: static; display: block; margin-bottom: 14px; }
 footer { min-height: 74px; padding: 0 max(22px, calc((100vw - 980px) / 2)); display: flex; align-items: center; justify-content: space-between; gap: 20px; color: #64756d; border-top: 1px solid #20302a; font-size: 11px; }
 @media (max-width: 680px) { header { min-height: 62px; padding: 0 12px; } nav a:not(:last-child) { display: none; } main { padding-top: 45px; } article { padding-left: 0; } .number { position: static; display: block; margin-bottom: 12px; } .english-summary { padding: 25px 20px; } footer { padding: 18px; align-items: flex-start; flex-direction: column; } }
+
+html[lang="zh-CN"] body [lang="en"], html[lang="en-US"] body [lang="zh"] { display: none; }
+article { scroll-margin-top: 85px; }

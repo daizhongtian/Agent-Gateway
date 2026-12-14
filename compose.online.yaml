@@ -1,11 +1,12 @@
+# Preserve the project and volume names so existing deployments reuse their data.
 name: agent-gateway-v2
 
 services:
   api:
     build:
       context: .
-    image: agent-gateway:v2
-    container_name: agent-gateway-v2
+    image: agent-gateway:v4
+    container_name: agent-gateway-v4
     restart: unless-stopped
     init: true
     env_file:

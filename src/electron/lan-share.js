@@ -29,6 +29,10 @@ export class LanShare {
     this.revision = 0;
   }
 
+  get active() {
+    return Boolean(this.listener);
+  }
+
   status() {
     const adapters = this.listAdapters();
     if (this.listener && !adapters.some((adapter) =>
@@ -38,28 +42,27 @@ export class LanShare {
       return { active: false, adapters, error: { code: "LAN_ADDRESS_CHANGED", message: "The LAN address changed." } };
     }
     return {
-      active: Boolean(this.listener),
+      active: this.active,
       adapters,
       address: this.listener?.address ?? null,
       baseUrl: this.listener ? `http://${this.listener.address}:${this.listener.port}/v1` : null,
     };
   }
 
-  async start({ address, gateway }) {
+  async start({ address, gateway, beforeActivate }) {
     requireLocalGateway(gateway);
     const adapters = this.listAdapters();
     const adapter = address ? adapters.find((item) => item.address === address) : adapters[0];
     if (!adapter) throw invalidLanState("LAN_ADAPTER_UNAVAILABLE", "Connect this computer to a private IPv4 network.");
     if (this.listener?.address === adapter.address && this.listener.prefix === adapter.prefix) return this.status();
-    const stopped = this.stop();
     const revision = this.revision;
-    await stopped;
-
+    const previous = this.listener;
+    // Bind first, then expose the listener only after the switch commits.
     const peers = new BlockList();
     peers.addSubnet(adapter.address, adapter.prefix, "ipv4");
     const allowPeer = (request, port) => {
       const peer = request.socket.remoteAddress;
-      return revision === this.revision && peer && peers.check(peer, "ipv4")
+      return proxy && this.listener?.close === proxy.close && revision === this.revision && peer && peers.check(peer, "ipv4")
         && request.headers.host === `${adapter.address}:${port}`;
     };
 
@@ -70,11 +73,18 @@ export class LanShare {
       if (!["EADDRINUSE", "EACCES"].includes(error.code)) throw error;
       proxy = await openModelShareProxy(gateway, { address: adapter.address, allowPeer });
     }
-    if (revision !== this.revision) {
+    try {
+      if (revision !== this.revision) throw invalidLanState("LAN_START_FAILED", "LAN sharing was stopped.");
+      await beforeActivate?.();
+      if (revision !== this.revision || previous !== this.listener) {
+        throw invalidLanState("LAN_START_FAILED", "LAN sharing changed during setup.");
+      }
+      this.listener = { ...proxy, ...adapter };
+    } catch (error) {
       await proxy.close();
-      throw invalidLanState("LAN_START_FAILED", "LAN sharing was stopped.");
+      throw error;
     }
-    this.listener = { ...proxy, ...adapter };
+    await previous?.close();
     return this.status();
   }
 

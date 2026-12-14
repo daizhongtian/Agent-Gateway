@@ -9,15 +9,15 @@ contextBridge.exposeInMainWorld(
     getPlatform: () => ipcRenderer.invoke("desktop:get-platform"),
     getPlatformAccount: () => ipcRenderer.invoke("desktop:get-platform-account"),
     configurePlatformConnection: (settings) => ipcRenderer.invoke("desktop:configure-platform-connection", settings),
-    getLanSharing: () => ipcRenderer.invoke("desktop:get-lan-sharing"),
+    getApiSharing: (inspect) => ipcRenderer.invoke("desktop:get-api-sharing", inspect),
     startLanSharing: (address) => ipcRenderer.invoke("desktop:start-lan-sharing", address),
-    getTailscaleSharing: () => ipcRenderer.invoke("desktop:get-tailscale-sharing"),
     startTailscaleSharing: () => ipcRenderer.invoke("desktop:start-tailscale-sharing"),
     stopApiSharing: () => ipcRenderer.invoke("desktop:stop-api-sharing"),
     platformBrowserLogin: () => ipcRenderer.invoke("desktop:platform-browser-login"),
     platformLogout: () => ipcRenderer.invoke("desktop:platform-logout"),
     setPlatformHostEnabled: (enabled) => ipcRenderer.invoke("desktop:set-platform-host-enabled", enabled),
     getPreferences: () => ipcRenderer.invoke("desktop:get-preferences"),
+    setInterfaceLanguage: (language) => ipcRenderer.invoke("desktop:set-interface-language", language),
     setMinimizeToTray: (enabled) => ipcRenderer.invoke("desktop:set-minimize-to-tray", enabled),
     setDesktopPort: (port) => ipcRenderer.invoke("desktop:set-port", port),
     openExternal: (url) => ipcRenderer.invoke("desktop:open-external", url),
@@ -39,8 +39,6 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on("desktop:update-state", listener);
       return () => ipcRenderer.removeListener("desktop:update-state", listener);
     },
-    getTailscaleFunnelStatus: () => ipcRenderer.invoke("desktop:get-tailscale-funnel-status"),
-    setTailscaleFunnelEnabled: (enabled) => ipcRenderer.invoke("desktop:set-tailscale-funnel-enabled", enabled),
     checkOnlineHost: (providerId) => ipcRenderer.invoke("desktop:check-online-host", providerId),
   }),
 );

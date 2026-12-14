@@ -4,6 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import test from "node:test";
+import { WebSocket } from "ws";
 import { fileURLToPath } from "node:url";
 import { RelayAgent } from "../src/electron/relay-agent.js";
 
@@ -55,6 +56,20 @@ test("public Relay forwards authenticated GET and POST requests to the desktop l
   });
 
   const gatewayCalls = [];
+  let finishFirst;
+  // Hold a real response in transit until cancellation reaches the other end.
+  const delayed = [];
+  let hold = false;
+  let cancelled = false;
+  class TestTransport extends WebSocket {
+    send(...args) {
+      if (hold && (delayed.length || (typeof args[0] === "string" && JSON.parse(args[0]).type === "RESPONSE_START"))) {
+        delayed.push(args);
+        return;
+      }
+      super.send(...args);
+    }
+  }
   const gateway = http.createServer(async (request, response) => {
     const body = await textBody(request);
     gatewayCalls.push({ method: request.method, url: request.url, authorization: request.headers.authorization, body });
@@ -66,8 +81,10 @@ test("public Relay forwards authenticated GET and POST requests to the desktop l
         "X-Request-Id": REQUEST_ID,
       });
     }
-    if (request.method === "POST" && request.url === "/v1/responses") {
-      return writeJson(response, 200, { ok: true, received: JSON.parse(body) }, { "X-Request-Id": REQUEST_ID });
+    if (request.method === "POST" && ["/v1/responses", "/v1/chat/completions"].includes(request.url)) {
+      const received = JSON.parse(body);
+      if (received.input === "first") await new Promise((resolve) => { finishFirst = resolve; });
+      return writeJson(response, 200, { ok: true, received }, { "X-Request-Id": REQUEST_ID });
     }
     writeJson(response, 404, { error: { code: "NOT_FOUND" } });
   });
@@ -92,6 +109,7 @@ test("public Relay forwards authenticated GET and POST requests to the desktop l
   child.stderr.on("data", (chunk) => { childOutput += chunk.toString(); });
 
   const agent = new RelayAgent({
+    WebSocketImpl: TestTransport,
     reconnectBaseMs: 50,
     resolveGatewayKey: (token) => token === "ccc_live_test",
   });
@@ -140,13 +158,59 @@ test("public Relay forwards authenticated GET and POST requests to the desktop l
   const responsesPayload = await responses.json();
   if (responses.status !== 200) throw new Error(`${JSON.stringify(responsesPayload)}\n${childOutput}`);
   assert.deepEqual(responsesPayload.received, requestBody);
+  const messages = { model: "gpt-test", messages: [{ role: "user", content: "chat round trip" }] };
+  const chat = await fetch(`http://127.0.0.1:${relayPort}/h/${SLUG}/v1/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: "Bearer ccc_live_test", "Content-Type": "application/json" },
+    body: JSON.stringify(messages),
+  });
+  assert.equal(chat.status, 200);
+  assert.deepEqual((await chat.json()).received, messages);
   assert.deepEqual(gatewayCalls.map(({ method, url }) => `${method} ${url}`), [
     "GET /v1/models",
     "GET /v1/models",
     "POST /v1/responses",
+    "POST /v1/chat/completions",
   ]);
   assert.equal(gatewayCalls[1].authorization, "GatewayKeyRequired");
   assert.equal(gatewayCalls[2].authorization, "Bearer ccc_live_test");
+
+  await t.test("cancelling one request tolerates in-flight frames without disconnecting a peer", async () => {
+    const socket = agent.socket;
+    socket.on("message", (data, binary) => {
+      if (!binary && JSON.parse(data.toString()).type === "CANCEL") cancelled = true;
+    });
+    const send = (input, signal) => fetch(`http://127.0.0.1:${relayPort}/h/${SLUG}/v1/responses`, {
+      method: "POST", signal, headers: { Authorization: "Bearer ccc_live_test", "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "test", input }),
+    });
+    const first = send("first", AbortSignal.timeout(10_000));
+    try {
+      await waitFor(() => Boolean(finishFirst), 3000, childOutput);
+      hold = true;
+      const controller = new AbortController();
+      const second = send("second", controller.signal);
+      await waitFor(() => delayed.length >= 2, 3000, childOutput);
+      controller.abort();
+      await assert.rejects(second, { name: "AbortError" });
+      await waitFor(() => cancelled, 3000, childOutput);
+      hold = false;
+      for (const args of delayed) socket.send(...args);
+      finishFirst();
+      const reply = await first;
+      assert.equal(reply.status, 200);
+      assert.equal((await reply.json()).received.input, "first");
+      const next = await send("next", AbortSignal.timeout(3000));
+      assert.equal(next.status, 200);
+      assert.equal((await next.json()).received.input, "next");
+      assert.ok(agent.socket === socket, "the original relay tunnel should stay open");
+      assert.equal(presence.disconnects, 0);
+    } finally {
+      hold = false;
+      finishFirst?.();
+      await first.catch(() => {});
+    }
+  });
 
   agent.stop();
   await waitFor(() => presence.disconnects > 0, 3000, childOutput);

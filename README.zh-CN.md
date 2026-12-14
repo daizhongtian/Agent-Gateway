@@ -8,9 +8,7 @@ Agent Gateway 是独立的开源项目，不是 OpenAI 产品，也未得到 Ope
 
 ## 项目简介
 
-Agent Gateway 被设计为连接多种 Coding Agent 的统一入口，例如 ChatGPT/Codex、Claude Code 和 Gemini。它把任务、模型、项目权限、实时日志、调用结果、Gateway Key 和 Token 用量集中到一个应用中。
-
-当前版本首先内置 Codex SDK Provider。未来接入其他 Coding Agent 时，第三方程序仍可继续使用同一个 Gateway 地址和调用方式。
+V4 在 Windows 上集成 Codex SDK 和 Claude Agent SDK。应用按账号同步模型，让其他程序通过同一个 OpenAI 兼容接口调用。每枚 Gateway Key 绑定一个服务商和模型，可以单独设置累计 Token 上限与有效期。
 
 ## 使用场景
 
@@ -32,10 +30,13 @@ Agent Gateway 被设计为连接多种 Coding Agent 的统一入口，例如 Cha
 
 ### Windows 桌面端
 
-1. 从 [GitHub Releases](https://github.com/daizhongtian/Agent-Gateway/releases/latest) 下载最新安装包或 Portable EXE。
-2. 启动 Agent Gateway，点击 **连接 ChatGPT**，并在浏览器完成登录。
-3. 开启 **API Host**。
-4. 打开 **API Key 与用量**，创建一个 `ccc_live_...` Gateway Key。
+1. 使用 V4 安装版或便携版。若 [GitHub Releases](https://github.com/daizhongtian/Agent-Gateway/releases/latest) 仍为旧版本，请按下文从 V4 分支运行。
+2. 首次启动默认使用英文。可在确认页或设置中切换为简体中文，程序会记住选择。
+3. 打开 **设置向导**，选择 Codex 并通过浏览器登录 ChatGPT，或选择 Claude 并输入 Claude Console API Key。任选一家即可。
+4. 选择模型，按提示开启本机 Host，点击 **创建只读密钥**。为每台调用设备分配独立的 Gateway Key。
+5. 在 **快速接入** 点击 **检查连接**，核对本机密钥与模型，不消耗 Token。复制地址、模型和密钥，或下载示例。配置文件和示例不含密钥。
+
+**测试对话** 会在确认发送后调用模型并产生实际用量。Claude 暂支持文本和只读项目访问，不支持附件。其他电脑需先开启 **共享 API**，再从那台电脑验证网络连接。
 
 Host 电脑上的应用使用：
 
@@ -44,18 +45,20 @@ base_url = http://127.0.0.1:4310/v1
 api_key  = ccc_live_由本程序生成的GatewayKey
 ```
 
-### 可选的 Online Host
+### 共享 API
 
-在桌面端登录[正式平台](https://platform.agentgatewayplatform.cc/)账号，然后点击 **Online Host** 或 **Share online**。应用会自动登记并配对设备，随后显示该设备的公网 `OPENAI HOST` 地址，无需安装或配置 Tailscale。
+打开 **共享 API**，选择范围，再点击对应的启用按钮。桌面共享无需 Docker，同一时间只启用一种共享方式。
 
-请使用应用显示的完整 Host 专属地址：
+| 共享范围 | 调用条件 |
+| --- | --- |
+| 仅本机（默认） | 使用本机地址。其他电脑无法使用你的 `127.0.0.1`。 |
+| 局域网 | 两台设备在同一可互访的私有子网内。选择网卡并启用，复制实际显示的 HTTP 地址。请只在可信网络使用。 |
+| Tailscale 私有网络 | 两台设备登录 Tailscale，调用方获准访问此设备。启用 MagicDNS、HTTPS 和 Serve，确保 8443 端口可用。复制应用给出的私有 HTTPS 地址。 |
+| 公网或自建中继 | 登录平台后启用共享，等 Relay 验证通过。自建平台在高级设置填写 HTTPS 首页地址，并配置 WSS Relay。部署见 [平台说明](platform/README.md)。 |
 
-```text
-base_url = https://api.agentgatewayplatform.cc/h/你的Host标识/v1
-api_key  = ccc_live_由Host管理员分配的GatewayKey
-```
+共享端保持运行。将 **API 地址** 和为调用方创建的 **Gateway Key** 分开安全传递。另一台 Windows 电脑粘贴 **复制测试命令** 生成的命令，在 PowerShell 提示时输入 Key。确认收到回复，再点击 **停止共享**，验证原地址无法继续调用。共享只开放下方三条模型 API。
 
-Online Host 是可选功能。本地 API Host 不需要平台账号即可使用。本地平台开发方式请查看 [platform/README.md](platform/README.md)。
+重置仪表盘不会重置 Key 的累计额度。最后一个已接受请求可能超过累计上限。模型统计按服务商和模型 ID 汇总，缺少 ID 的旧记录保留原标签。非空的 `temperature`、`top_p` 和单次输出 Token 限制参数会返回 HTTP 400。
 
 ## API 示例
 
@@ -86,7 +89,7 @@ POST /v1/responses
 POST /v1/chat/completions
 ```
 
-支持普通响应、SSE 流式响应、兼容错误、`X-Request-Id`，以及 Base64 PNG、JPEG、WebP 图片输入。任务轮询、取消、项目目录、文件上传和原生任务事件请使用 [OpenAPI 契约](docs/openapi.yaml)中的 `/api/v1/external` API。
+支持普通响应、SSE 流式响应、兼容错误、`X-Request-Id`，以及 Codex 的 Base64 PNG、JPEG、WebP 图片输入。任务轮询、取消、项目目录、文件上传和原生任务事件请使用 [OpenAPI 契约](docs/openapi.yaml)中的 `/api/v1/external` API。
 
 ## 核心功能
 
@@ -95,7 +98,7 @@ POST /v1/chat/completions
 - Gateway Key 创建、本地加密恢复、独立用量统计、Token 上限、到期和永久删除。
 - OpenAI 兼容的 Responses 与 Chat Completions，包括 SSE 流式响应和图片输入。
 - 原生异步任务、附件、取消、SSE 事件和可选 WebSocket 通道。
-- 本地 API Host，以及通过正式平台和 Relay 实现的一键 Online Host。
+- 本机 API、局域网、Tailscale Serve 和可选的 Platform Relay。
 - 平台账号、可选找回邮箱、持久登录和自动设备配对。
 - 使用隔离 Fake AI Provider 和回归基线的性能测试。
 

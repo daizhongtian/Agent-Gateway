@@ -5,10 +5,12 @@ on:
     branches:
       - main
       - V3
+      - V4
   pull_request:
     branches:
       - main
       - V3
+      - V4
 
 permissions:
   contents: read

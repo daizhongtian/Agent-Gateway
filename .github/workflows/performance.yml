@@ -2,9 +2,9 @@ name: Performance tests
 
 on:
   pull_request:
-    branches: [main, V3]
+    branches: [main, V3, V4]
   push:
-    branches: [V3]
+    branches: [V3, V4]
   schedule:
     - cron: "17 2 * * 1-6"
     - cron: "17 2 * * 0"
@@ -58,8 +58,8 @@ jobs:
           path: artifacts/performance/
           if-no-files-found: error
 
-  v3-gate:
-    name: ${{ github.event_name == 'push' && 'V3 isolated performance smoke' || 'Manual performance profile' }}
+  branch-gate:
+    name: ${{ github.event_name == 'push' && 'Isolated performance smoke' || 'Manual performance profile' }}
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -99,7 +99,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: performance-v3-gate
+          name: performance-gate
           path: artifacts/performance/
           if-no-files-found: error
 

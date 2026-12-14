@@ -2615,3 +2615,111 @@ test("usage API is admin-only, returns cumulative totals, and resets them", asyn
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("key ledger retries a busy write across restarts without losing or doubling tokens", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-key-recovery-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { mode: "desktop", port: 0, apiKeyStorePath: path.join(root, "keys.json"),
+    usageStorePath: path.join(root, "usage.json"), scratchRoot: path.join(root, "scratch"),
+    apiKeyRevocationPollMs: 60_000, logger: { error() {}, info() {}, warn() {} } };
+  let release;
+  const runner = new FakeRunner();
+  const run = runner.run.bind(runner);
+  runner.run = (...args) => {
+    release = lockfile.lockSync(options.apiKeyStorePath, { realpath: false });
+    return run(...args);
+  };
+  let server = await startServer({ ...options, runner });
+  try {
+    const key = server.apiKeyStore.create({ model: "gpt-5.6-sol", tokenLimit: 12 });
+    const request = { method: "POST", headers: { authorization: `Bearer ${key.key}` },
+      body: { model: key.preset.model, input: "synthetic usage" } };
+    const call = await jsonRequest(server.url, "/v1/responses", request);
+    assert.equal(call.response.status, 200);
+    assert.equal(call.payload.usage.total_tokens, 12);
+    await server.close();
+    release();
+    release = null;
+    for (let restart = 0; restart < 2; restart++) {
+      server = await startServer({ ...options, runner: new FakeRunner() });
+      assert.equal(server.apiKeyStore.list()[0].tokensUsed, 12);
+      assert.equal(server.usageStore.snapshot().totalTokens, 12);
+      const refused = await jsonRequest(server.url, "/v1/responses", request);
+      assert.equal(refused.payload.error.code, "api_key_token_limit_reached");
+      await server.close();
+    }
+  } finally {
+    release?.();
+    await server.close();
+  }
+});
+
+test("a removed credential stays absent when running tasks finish cancellation", async () => {
+  const server = await startServer({ mode: "desktop", port: 0, runner: new FakeRunner({ complete: false }), maxConcurrentTasks: 2 });
+  try {
+    const key = server.apiKeyStore.create({ model: "gpt-5.6-sol" });
+    for (let n = 0; n < 2; n++) {
+      const result = await jsonRequest(server.url, "/api/v1/external/tasks", {
+        method: "POST", headers: { authorization: `Bearer ${key.key}` }, body: { prompt: "pending", projectless: true },
+      });
+      assert.equal(result.response.status, 202);
+    }
+    const before = await jsonRequest(server.url, "/api/v1/gateway");
+    const deleted = await jsonRequest(server.url, "/api/v1/api-keys/" + key.id, { method: "DELETE" });
+    assert.equal(deleted.payload.cancelledTasks, 2);
+    const usage = (await jsonRequest(server.url, "/api/v1/usage")).payload;
+    assert.equal(usage.cancelledCount, 2);
+    assert.deepEqual(usage.credentials, []);
+    assert.equal(before.payload.activeTasks, 2);
+    assert.equal(before.payload.activeKeys, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("expiry while offline drops only per-key statistics at startup", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-expired-key-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const apiKeyStorePath = path.join(root, "keys.json");
+  const usageStorePath = path.join(root, "usage.json");
+  const store = new ApiKeyStore({ filePath: apiKeyStorePath });
+  const key = store.create({ model: "gpt-5.6-sol" });
+  const usage = new UsageStore({ filePath: usageStorePath });
+  const task = { id: "finished", credentialId: key.id, status: "completed", usage: { input_tokens: 12 } };
+  usage.recordFinished(task, usage.recordCreated(task));
+  const saved = JSON.parse(await readFile(apiKeyStorePath, "utf8"));
+  saved.keys[0].expiresAt = "2020-01-01T00:00:00Z";
+  await writeFile(apiKeyStorePath, JSON.stringify(saved));
+  const server = await startServer({ mode: "desktop", port: 0, apiKeyStorePath, usageStorePath, runner: new FakeRunner() });
+  try {
+    assert.equal(server.apiKeyStore.list().length, 0);
+    assert.equal(server.usageStore.snapshot().totalTokens, 12);
+    assert.deepEqual(new UsageStore({ filePath: usageStorePath }).snapshot().credentials, []);
+  } finally {
+    await server.close();
+  }
+});
+
+test("unlimited keys keep all outstanding reservations including the 201st", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-key-batch-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ApiKeyStore({ filePath: path.join(root, "keys.json") });
+  const key = store.create({ model: "gpt-5.6-sol" });
+  const ids = Array.from({ length: 201 }, () => store.reserveTask(key.id));
+  for (const id of [ids[200], ids[199], ids[200]]) store.recordTokens(key.id, { input_tokens: 12 }, id);
+  assert.equal(store.list()[0].tokensUsed, 24);
+});
+
+test("usage groups by provider and stable model ID, retaining the current label", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "gateway-usage-model-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const filePath = path.join(root, "usage.json");
+  const usage = new UsageStore({ filePath });
+  for (const [provider, modelLabel, input] of [["codex", "Old", 2], ["codex", "New", 4], ["claude", "New", 7]]) {
+    const task = { provider, model: "example", modelLabel, status: "completed", usage: { input_tokens: input } };
+    usage.recordFinished(task, usage.recordCreated(task));
+  }
+  assert.deepEqual(new UsageStore({ filePath }).snapshot().models.map(
+    ({ provider, modelId, model, totalTokens }) => [provider, modelId, model, totalTokens]),
+    [["codex", "example", "New", 6], ["claude", "example", "New", 7]]);
+});

@@ -55,6 +55,11 @@ function ensureCommonOptions(body) {
   if (body.n !== undefined && body.n !== 1) {
     throw invalidRequest("UNSUPPORTED_PARAMETER", "Only n=1 is supported.", "n");
   }
+  for (const param of ["temperature", "top_p"]) {
+    if (body[param] != null) {
+      throw invalidRequest("UNSUPPORTED_PARAMETER", "Gateway model tasks do not support sampling overrides.", param);
+    }
+  }
   for (const param of ["max_output_tokens", "max_completion_tokens", "max_tokens"]) {
     if (body[param] !== undefined && body[param] !== null) {
       throw invalidRequest("UNSUPPORTED_PARAMETER", "Gateway model tasks do not support per-request output token limits.", param);
@@ -501,12 +506,12 @@ function responseObject(task, request, options = {}) {
     reasoning: { effort: task.effort ?? null, summary: null },
     service_tier: "default",
     store: request.body.store !== false,
-    temperature: typeof request.body.temperature === "number" ? request.body.temperature : 1,
+    temperature: null,
     text: { format: { type: "text" }, verbosity: "medium" },
     tool_choice: request.body.tool_choice ?? "auto",
     tools: request.functionCalling ? responseToolDefinitions(request.functionCalling) : [],
     top_logprobs: 0,
-    top_p: typeof request.body.top_p === "number" ? request.body.top_p : 1,
+    top_p: null,
     truncation: "disabled",
     usage: completed ? responseUsage(task.usage) : null,
     user: typeof request.body.user === "string" ? request.body.user : null,
@@ -1091,73 +1096,43 @@ export function createOpenAICompatibilityRouter(options) {
     }
   });
 
-  router.post("/responses", jsonBody, asyncRoute(async (request, response) => {
-    requireScope(request, "tasks:write");
-    const normalized = normalizeResponsesRequest(request.body);
-    let releaseStream = () => {};
-    if (normalized.stream) releaseStream = acquireStream(request.auth?.credentialId);
-    let task;
-    try {
-      task = await createTaskWithImages({ request, normalized, attachmentStore, createTask });
-    } catch (error) {
-      releaseStream();
-      throw error;
-    }
-    if (normalized.stream) {
-      streamResponses({
-        response,
-        request,
-        taskManager,
-        task,
-        normalized,
-        registerCredentialStream,
-        releaseStream,
-      });
-      return;
-    }
-    const abort = () => {
-      if (!response.writableEnded) cancelTaskQuietly(taskManager, task.id);
-    };
-    response.once("close", abort);
-    const finished = await waitForTerminalTask(taskManager, task.id);
-    response.off("close", abort);
-    if (finished.status !== "completed") throw taskFailure(finished);
-    response.json(responseObject(finished, normalized));
-  }));
+  function modelRequest(normalize, stream, serialize) {
+    return asyncRoute(async (request, response) => {
+      requireScope(request, "tasks:write");
+      const normalized = normalize(request.body);
+      const releaseStream = normalized.stream ? acquireStream(request.auth?.credentialId) : () => {};
+      let task;
+      try {
+        task = await createTaskWithImages({ request, normalized, attachmentStore, createTask });
+      } catch (error) {
+        releaseStream();
+        throw error;
+      }
+      if (response.destroyed) {
+        releaseStream();
+        cancelTaskQuietly(taskManager, task.id);
+        return;
+      }
+      if (normalized.stream) {
+        stream({ response, request, taskManager, task, normalized, registerCredentialStream, releaseStream });
+        return;
+      }
+      const abort = () => {
+        if (!response.writableEnded) cancelTaskQuietly(taskManager, task.id);
+      };
+      response.once("close", abort);
+      try {
+        const finished = await waitForTerminalTask(taskManager, task.id);
+        if (finished.status !== "completed") throw taskFailure(finished);
+        response.json(serialize(finished, normalized));
+      } finally {
+        response.off("close", abort);
+      }
+    });
+  }
 
-  router.post("/chat/completions", jsonBody, asyncRoute(async (request, response) => {
-    requireScope(request, "tasks:write");
-    const normalized = normalizeChatRequest(request.body);
-    let releaseStream = () => {};
-    if (normalized.stream) releaseStream = acquireStream(request.auth?.credentialId);
-    let task;
-    try {
-      task = await createTaskWithImages({ request, normalized, attachmentStore, createTask });
-    } catch (error) {
-      releaseStream();
-      throw error;
-    }
-    if (normalized.stream) {
-      streamChatCompletion({
-        response,
-        request,
-        taskManager,
-        task,
-        normalized,
-        registerCredentialStream,
-        releaseStream,
-      });
-      return;
-    }
-    const abort = () => {
-      if (!response.writableEnded) cancelTaskQuietly(taskManager, task.id);
-    };
-    response.once("close", abort);
-    const finished = await waitForTerminalTask(taskManager, task.id);
-    response.off("close", abort);
-    if (finished.status !== "completed") throw taskFailure(finished);
-    response.json(chatCompletionObject(finished, normalized));
-  }));
+  router.post("/responses", jsonBody, modelRequest(normalizeResponsesRequest, streamResponses, responseObject));
+  router.post("/chat/completions", jsonBody, modelRequest(normalizeChatRequest, streamChatCompletion, chatCompletionObject));
 
   return router;
 }

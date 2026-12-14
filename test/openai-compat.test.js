@@ -189,7 +189,7 @@ async function startCompatibilityServer(options = {}) {
   });
 }
 
-test("per-request output limits are rejected before creating a model task", async () => {
+test("unsupported sampling and output limits are rejected before creating a model task", async () => {
   const runner = new StreamingFakeRunner();
   const handle = await startCompatibilityServer({ runner });
   try {
@@ -197,6 +197,10 @@ test("per-request output limits are rejected before creating a model task", asyn
     const responses = { model: "test-model", input: "Say hello" };
     const chat = { model: responses.model, messages: [{ role: "user", content: "Say hello" }] };
     for (const [pathname, body, param] of [
+      ["/v1/responses", responses, "temperature"],
+      ["/v1/responses", responses, "top_p"],
+      ["/v1/chat/completions", chat, "temperature"],
+      ["/v1/chat/completions", chat, "top_p"],
       ["/v1/responses", responses, "max_output_tokens"],
       ["/v1/chat/completions", chat, "max_completion_tokens"],
       ["/v1/chat/completions", chat, "max_tokens"],

@@ -4,12 +4,11 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
+import { writeJson } from "./store-json.js";
 
 const STORE_VERSION = 1;
 const DEFAULT_LOCK_STALE_MS = 30_000;
@@ -79,9 +78,15 @@ function aggregateRecord(value = {}) {
   };
 }
 
-function aggregateMap(value) {
+function modelRecord(value) {
+  const count = aggregateRecord(value);
+  if (!value?.modelId || !value.provider || typeof value.modelLabel !== "string") return count;
+  return { ...count, provider: value.provider, modelId: value.modelId, modelLabel: value.modelLabel };
+}
+
+function aggregateMap(value, normalize = aggregateRecord) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).map(([key, record]) => [key, aggregateRecord(record)]));
+  return Object.fromEntries(Object.entries(value).map(([key, record]) => [key, normalize(record)]));
 }
 
 function storedState(value) {
@@ -110,7 +115,7 @@ function storedState(value) {
     outputTokens: counter(value.outputTokens),
     reasoningOutputTokens: counter(value.reasoningOutputTokens),
     totalTokens: counter(value.totalTokens),
-    models: aggregateMap(value.models),
+    models: aggregateMap(value.models, modelRecord),
     credentials: aggregateMap(value.credentials),
     ...(pendingApplied.length ? { pendingApplied } : {}),
   };
@@ -120,8 +125,15 @@ export function normalizeStoredUsageState(value) {
   return storedState(value);
 }
 
-function modelKeyFrom(task) {
-  return String(task?.modelLabel || task?.model || "").trim();
+function modelFrom(task, fallback = "") {
+  const modelLabel = String(task?.modelLabel || task?.model || fallback).trim();
+  // Preserve old aggregates which contain only a display name. Guessing their
+  // provider could merge unrelated models.
+  if (!task?.model || !task.provider) return { modelKey: modelLabel };
+  return {
+    modelKey: task.provider + ":" + task.model,
+    identity: { provider: task.provider, modelId: task.model, modelLabel },
+  };
 }
 
 function addModelTask(record) {
@@ -148,14 +160,19 @@ function copyState(state) {
 function applyChange(state, change) {
   if (change.kind === "created") {
     state.taskCount += 1;
-    if (change.modelKey) state.models[change.modelKey] = addModelTask(state.models[change.modelKey]);
+    if (change.modelKey) {
+      state.models[change.modelKey] = { ...addModelTask(state.models[change.modelKey]), ...change.identity };
+    }
     return;
   }
   if (change.status === "completed") state.completedCount += 1;
   else if (change.status === "failed") state.failedCount += 1;
   else state.cancelledCount += 1;
   const { usage, modelKey, credentialId } = change;
-  state.models[modelKey] = addUsage(state.models[modelKey], usage, { incrementTasks: change.incrementModelTasks });
+  state.models[modelKey] = {
+    ...addUsage(state.models[modelKey], usage, { incrementTasks: change.incrementModelTasks }),
+    ...change.identity,
+  };
   if (credentialId) state.credentials[credentialId] = addUsage(state.credentials[credentialId], usage);
   if (usage.reported) {
     state.tasksWithUsage += 1;
@@ -164,17 +181,6 @@ function applyChange(state, change) {
     state.outputTokens += usage.outputTokens;
     state.reasoningOutputTokens += usage.reasoningOutputTokens;
     state.totalTokens += usage.totalTokens;
-  }
-}
-
-function writeJson(file, value) {
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    renameSync(temporary, file);
-  } finally {
-    try { rmSync(temporary, { force: true }); } catch { /* A completed rename already committed the write. */ }
   }
 }
 
@@ -192,7 +198,9 @@ export class UsageStore {
       : DEFAULT_LOCK_STALE_MS;
     // Writers can agree on the first generation even before the file exists.
     this.state = emptyState(this.filePath ? "initial" : undefined);
+    this.inactiveCredentials = options.inactiveCredentials;
     this.#load();
+    this.#pruneInactive();
   }
 
   #load() {
@@ -202,6 +210,33 @@ export class UsageStore {
     } catch (error) {
       throw new Error(`Usage statistics could not be read: ${error instanceof Error ? error.message : "invalid JSON"}`);
     }
+  }
+
+  #inactive() {
+    return this.inactiveCredentials?.(Object.keys(this.state.credentials)) ?? [];
+  }
+
+  #pruneInactive() {
+    const inactive = this.#inactive();
+    if (!inactive.length) return inactive;
+    try {
+      this.#withWriteLock(() => {
+        const next = copyState(this.state);
+        for (const id of this.#inactive()) delete next.credentials[id];
+        this.#persist(next);
+        this.state = next;
+      });
+    } catch {
+      // Snapshot filtering keeps stale rows hidden until a subsequent retry.
+      return inactive;
+    }
+    return [];
+  }
+
+  #apply(state, change) {
+    const id = change.credentialId;
+    const inactive = id && this.inactiveCredentials?.([id])?.length;
+    applyChange(state, inactive ? { ...change, credentialId: null } : change);
   }
 
   #persist(state) {
@@ -239,7 +274,7 @@ export class UsageStore {
           continue;
         }
         if (change?.generation === next.generation) {
-          applyChange(next, change);
+          this.#apply(next, change);
           applied.add(name);
           recovered.add(name);
           updated = true;
@@ -277,7 +312,7 @@ export class UsageStore {
           return true;
         }
         const next = copyState(this.state);
-        applyChange(next, change);
+        this.#apply(next, change);
         this.#persist(next);
         this.state = next;
         committed = true;
@@ -321,7 +356,7 @@ export class UsageStore {
   }
 
   recordCreated(task) {
-    const change = { kind: "created", modelKey: modelKeyFrom(task) };
+    const change = { kind: "created", ...modelFrom(task) };
     this.#record(change, task?.id);
     if (task && typeof task === "object" && change.modelKey) task.usageModelRecorded = true;
     return change.generation;
@@ -333,7 +368,7 @@ export class UsageStore {
       generation,
       kind: "finished",
       status: task.status,
-      modelKey: modelKeyFrom(task) || "Unknown",
+      ...modelFrom(task, "Unknown"),
       incrementModelTasks: task.usageModelRecorded !== true,
       credentialId: task.credentialId,
       usage: usageFrom(task),
@@ -347,10 +382,10 @@ export class UsageStore {
     } catch {
       // Another writer may still hold the lock. The next read or write can retry.
     }
-    return this.#snapshot(options);
+    return this.#snapshot(options, new Set(this.#pruneInactive()));
   }
 
-  #snapshot(options = {}) {
+  #snapshot(options = {}, inactive = new Set()) {
     const finishedCount = this.state.completedCount + this.state.failedCount + this.state.cancelledCount;
     return {
       resetAt: this.state.resetAt,
@@ -367,8 +402,12 @@ export class UsageStore {
       outputTokens: this.state.outputTokens,
       reasoningOutputTokens: this.state.reasoningOutputTokens,
       totalTokens: this.state.totalTokens,
-      models: Object.entries(this.state.models).map(([model, record]) => ({ model, ...aggregateRecord(record) })),
-      credentials: Object.entries(this.state.credentials).map(([credentialId, record]) => ({ credentialId, ...aggregateRecord(record) })),
+      models: Object.entries(this.state.models).map(([key, record]) => ({
+        ...modelRecord(record), model: record.modelLabel || key,
+      })),
+      credentials: Object.entries(this.state.credentials)
+        .filter(([id]) => !inactive.has(id))
+        .map(([credentialId, record]) => ({ credentialId, ...aggregateRecord(record) })),
     };
   }
 

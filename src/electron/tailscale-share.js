@@ -126,7 +126,7 @@ export class TailscaleShare {
     }
   }
 
-  async start(gateway) {
+  async start(gateway, { beforeActivate } = {}) {
     requireLocalGateway(gateway);
     if (this.active) return this.status();
     if (this.session) throw failure("TAILSCALE_SHARE_BUSY", "Tailscale sharing is starting.");
@@ -141,7 +141,11 @@ export class TailscaleShare {
         throw failure("TAILSCALE_SERVE_CONFLICT", `Tailscale port ${HTTPS_PORT} is already in use.`);
       }
 
-      const proxy = await openModelShareProxy(gateway);
+      // A prepared Serve mapping cannot forward requests until verification
+      // and the previous sharing mode's shutdown have both succeeded.
+      const proxy = await openModelShareProxy(gateway, {
+        allowPeer: () => this.session === session && Boolean(session.baseUrl),
+      });
       session.proxy = proxy;
       signal.throwIfAborted();
       session.target = `http://127.0.0.1:${proxy.port}`;
@@ -167,6 +171,8 @@ export class TailscaleShare {
       while (Date.now() < deadline) {
         const updated = await this.#read(["serve", "status", "--json"], signal);
         if (ownsPrivateRoute(updated, session)) {
+          signal.throwIfAborted();
+          await beforeActivate?.();
           signal.throwIfAborted();
           session.baseUrl = `https://${session.name}:${HTTPS_PORT}/v1`;
           session.check = setInterval(() => void this.#verify(session), this.checkIntervalMs);

@@ -250,7 +250,10 @@ test("invalid and oversized preference fields are discarded", () => {
 });
 
 test("all supported interface languages survive preference sanitization", () => {
-  for (const language of ["zh", "en", "ja", "ko", "es", "fr", "de", "pt", "tr"]) {
+  for (const language of ["ja", "ko", "es", "fr", "de", "pt", "tr"]) {
+    assert.deepEqual(sanitizePreferences({ language }), {});
+  }
+  for (const language of ["en", "zh"]) {
     assert.deepEqual(sanitizePreferences({ language }), { language });
   }
 });

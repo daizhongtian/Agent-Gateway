@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
@@ -238,6 +238,24 @@ try {
     "document.querySelector('#localTermsDialog')?.open === true",
     "the first-run terms dialog",
   );
+  assert.deepEqual(await evaluate("[document.documentElement.lang, ...Array.from(document.querySelector('#languageSelect').options, o => o.value)]"), ["en-US", "en", "zh"]);
+  assert.equal(await evaluate("document.querySelector('#localTermsDialogTitle').textContent"), "Before using Agent Gateway");
+  await screenshot("ui-first-run-english.png");
+  async function checkLocalNotices(language, heading) {
+    await clickVisible(".local-terms-links a");
+    await waitForPageCondition("!!document.querySelector('#terms h2') && document.readyState === 'complete'", "desktop terms");
+    assert.equal(await evaluate("document.documentElement.lang"), language);
+    assert.equal(await evaluate("document.querySelector('#terms').innerText.includes(" + JSON.stringify(heading) + ")"), true);
+    assert.equal(await evaluate("[...document.querySelectorAll('article[id] h2')].filter(el=>el.checkVisibility()).length === 3"), true);
+    await clickVisible("header .brand");
+    await waitForPageCondition("document.querySelector('#localTermsDialog')?.open === true", "return to first run");
+    assert.equal(await evaluate("document.documentElement.lang"), language);
+    assert.equal(await evaluate("document.querySelector('#localTermsConsent').checked"), false);
+  }
+  await checkLocalNotices("en-US", "Desktop installation and use");
+  await evaluate("document.querySelector('#termsLanguage').value='zh'; document.querySelector('#termsLanguage').dispatchEvent(new Event('change'))");
+  assert.equal(await evaluate("document.querySelector('#localTermsDialogTitle').textContent"), "使用 Agent Gateway 前请确认");
+  await checkLocalNotices("zh-CN", "本地版安装与使用确认");
   const firstRunTerms = await evaluate(`(() => ({
     open: document.querySelector('#localTermsDialog').open,
     consentChecked: document.querySelector('#localTermsConsent').checked,
@@ -1139,27 +1157,31 @@ try {
       consumesTokens: false,
     });
     window.codexDesktop = {
-      getLanSharing: async () => lan,
+      getPreferences: async () => ({ language: sessionStorage.getItem('mock.nativeLanguage') }),
+      setInterfaceLanguage: async (value) => sessionStorage.setItem('mock.nativeLanguage', value),
+      getApiSharing: async () => ({
+        mode: lan.active ? "lan" : tailscale.active ? "tailscale" : platform.sharingRequested ? "public" : "local",
+        lan, tailscale,
+      }),
       startLanSharing: async (address) => {
         window.__sharingActions.push(['lan', address]);
         lan = { active: true, adapters, address, baseUrl: 'http://' + address + ':4311/v1' };
         tailscale = { ...tailscale, active: false, baseUrl: null };
-        return { lan, tailscale, account: platform };
+        return { ...await window.codexDesktop.getApiSharing(), account: platform };
       },
-      getTailscaleSharing: async () => tailscale,
       startTailscaleSharing: async () => {
         window.__sharingActions.push(['tailscale', tailscale.connected]);
         if (!tailscale.connected) return { tailscale, error: tailscale.error };
         lan = { active: false, adapters };
         tailscale = { installed: true, connected: true, active: true, baseUrl: 'https://desktop.test-network.ts.net:8443/v1' };
-        return { lan, tailscale, account: platform };
+        return { ...await window.codexDesktop.getApiSharing(), account: platform };
       },
       stopApiSharing: async () => {
         window.__sharingActions.push(['stop']);
         lan = { active: false, adapters };
         tailscale = { ...tailscale, active: false, baseUrl: null };
         platform = { ...platform, online: false, sharingRequested: false, relayConnected: false, verification: null };
-        return { lan, tailscale, account: platform };
+        return { ...await window.codexDesktop.getApiSharing(), account: platform };
       },
       getPlatformAccount: async () => platform,
       configurePlatformConnection: async ({ scope, baseUrl }) => {
@@ -1190,17 +1212,29 @@ try {
       connectCodingAgent: async () => { signedIn = true; return { ok: true, readiness: readiness() }; },
       getClaudeStatus: async () => ({ configured: false, modelCount: 0 }),
       syncClaudeModels: async (key) => {
+        if (key === 'fixture-no-models') return { ok: false, configured: false, modelCount: 0, message: '此 Claude API Key 没有可用的 Claude 模型。' };
         if (key === 'fixture-claude-key') window.__claudeCredentialReceived = true;
         return window.__claudeCredentialReceived ? { ok: true, configured: true, modelCount: 1 }
           : { ok: false, configured: false, modelCount: 0, message: 'Claude API Key 未通过认证。' };
       },
     };`,
   });
-  await evaluate(`localStorage.setItem('codex.runConfig', JSON.stringify({
+  await evaluate(`localStorage.setItem('codex.language','fr'); localStorage.setItem('codex.runConfig', JSON.stringify({
     model: 'Previously saved Haiku label', modelId: 'claude-haiku-5-5', provider: 'claude', effort: 'None', speed: 'Standard'
   }))`);
   await cdp.send("Page.reload");
   await waitForPageCondition("document.querySelector('#claudeConnectionSettings')?.hidden === false", "Claude desktop settings");
+  assert.equal(await evaluate("document.querySelector('#languageSelect').value"), "en");
+  await waitForPageCondition("document.querySelector('#setupClaude').checkVisibility() && !document.querySelector('#setupClaude').disabled", "first run setup");
+  await screenshot("ui-setup-english.png");
+  assert.doesNotMatch(await evaluate("document.querySelector('#deskSetup').innerText"), /[\u4e00-\u9fff]/u);
+  await clickVisible("#setupClaude");
+  assert.equal(await evaluate("document.querySelector('#setupClaudeSlot #claudeConnectionKey').checkVisibility()"), true);
+  await evaluate("document.querySelector('#claudeConnectionKey').value = 'fixture-no-models'");
+  await clickVisible("#syncClaudeConnection");
+  await waitForPageCondition("document.querySelector('#deskClaudeError').checkVisibility() && document.querySelector('#deskClaudeError').textContent === 'No Claude models are available for this API key.'", "English sync failure in setup");
+  assert.equal(await evaluate("document.querySelector('#claudeConnectionKey').value"), "");
+  await clickVisible("#setupSkip");
   await evaluate("document.querySelector('#languageSelect').value = 'zh'; document.querySelector('#languageSelect').dispatchEvent(new Event('change'))");
   assert.equal(await evaluate("document.querySelector('.desk-nav [aria-current]').dataset.deskView"), "home");
   assert.equal(await evaluate("document.querySelector('#apiGatewayPanel').checkVisibility()"), false);
@@ -1394,6 +1428,116 @@ try {
     ["configure", "public", "https://gateway.public.test"], ["login", "public"], ["relay", true, "public"], ["stop"],
   ]);
   assert.equal(await evaluate("Number(document.querySelector('#deskShareApi').textContent.includes('127.0.0.1'))"), 1);
+  await evaluate("document.querySelector('#platformOnlineHostButton').click()");
+  await waitForPageCondition("document.querySelector('#deskShareApi').textContent.includes('127.0.0.1')", "shortcut opens local mode");
+  assert.deepEqual(await evaluate("window.__sharingActions"), sharingActions, "shortcuts cannot silently change sharing scope");
+  await clickVisible("#deskShareMode label:has(input[value=public]) span");
+  await clickVisible("#deskShareEnable");
+  await waitForPageCondition("document.querySelector('#deskShareApi').textContent.startsWith('https://gateway.public.test/')", "verified public endpoint");
+  await evaluate("document.querySelector('#shareOnlineButton').click()");
+  await waitForPageCondition("document.querySelector('#deskShareMode input:checked').value === 'public' && document.querySelector('#deskShareApi').textContent.startsWith('https://gateway.public.test/')", "shortcut follows the active public endpoint");
+  await clickVisible("#deskShareCopyApi");
+  assert.equal(await evaluate("window.__sharingClipboard.at(-1)"), "https://gateway.public.test/h/h-desktopfixture123/v1");
+  await clickVisible("#deskShareStop");
+  await waitForPageCondition("document.querySelector('#deskShareApi').textContent.includes('127.0.0.1')", "stopping restores the local endpoint");
+  assert.deepEqual(await evaluate("window.__desktopErrors"), []);
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate("document.querySelector('#languageSelect').value='en'; document.querySelector('#languageSelect').dispatchEvent(new Event('change'))");
+  await clickVisible("#deskGuide");
+  await clickVisible("#setupCodex");
+  await waitForPageCondition("document.querySelector('#setupCreate').checkVisibility() && !document.querySelector('#setupCreate').disabled", "pick a model in setup");
+  await screenshot("ui-setup-model.png");
+  const getKeys = () => evaluate("fetch('/api/v1/api-keys').then(r=>r.json()).then(b=>b.apiKeys.map(k=>({id:k.id, permission:k.preset.permission, model:k.preset.model})))");
+  const beforeGuide = await getKeys();
+  const setupModel = await evaluate("document.querySelector('#setupModel').value");
+  await clickVisible("#setupCreate");
+  await waitForPageCondition("document.querySelector('#setupLocal').checkVisibility()", "one-click read-only key");
+  const afterGuide = await getKeys();
+  const newKeys = afterGuide.filter(key => !beforeGuide.some(old => old.id === key.id));
+  assert.equal(newKeys.length, 1);
+  assert.equal(newKeys[0].permission, "read-only");
+  assert.equal(newKeys[0].model, setupModel);
+  await screenshot("ui-setup-ready.png");
+  const tokenCount = () => evaluate("fetch('/api/v1/usage').then(r=>r.json()).then(s=>s.totalTokens)");
+  const beforeCheck = await tokenCount();
+  await clickVisible("#setupLocal");
+  assert.equal(await evaluate("document.querySelector('#quickKey').value"), newKeys[0].id);
+  await clickVisible("#quickCheck");
+  await waitForPageCondition("document.querySelector('#quickStatus').dataset.tone === 'ready'", "local model and key check");
+  assert.equal(await tokenCount(), beforeCheck, "checking a key must not call a model");
+  await screenshot("ui-quick-connect.png");
+  assert.doesNotMatch(await evaluate("document.querySelector('.desk-quick').innerText"), /[\u4e00-\u9fff]/u);
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1040, height: 680, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+  await screenshot("ui-quick-compact.png");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = (url, opts) => {
+      if (new URL(url, location.href).pathname !== '/v1/models') return original(url, opts);
+      window.fetch = original;
+      return Promise.resolve(Response.json({error: { message: 'invalid test key' }}, { status: 401 }));
+    };
+  })()`);
+  await clickVisible("#quickCheck");
+  await waitForPageCondition("document.querySelector('#quickStatus').dataset.tone === 'attention' && !document.querySelector('#quickCheck').disabled", "key check failure");
+  assert.match(await evaluate("document.querySelector('#quickAdvice').textContent"), /key/i);
+  await clickVisible("#quickCheck");
+  await waitForPageCondition("document.querySelector('#quickStatus').dataset.tone === 'ready'", "retry after a failed key check");
+  await clickVisible("#quickCopyKey");
+  await waitForPageCondition("window.__sharingClipboard.at(-1)?.startsWith('ccc_live_')", "copy selected key");
+  for (const format of ['powershell', 'python', 'node', 'postman', 'env']) {
+    await clickVisible('#quickFormats [data-format=' + format + ']');
+    assert.equal(await evaluate("document.querySelector('#quickCode').textContent.includes(document.querySelector('#quickModel').textContent) && !document.querySelector('#quickCode').textContent.includes(window.__sharingClipboard.at(-1))"), true);
+  }
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: profileDirectory });
+  await clickVisible("#quickDownload");
+  const downloaded = path.join(profileDirectory, "agent-gateway.env.example");
+  for (let i=0; i<40 && !existsSync(downloaded); i++) await wait(100);
+  assert.equal((await readFile(downloaded, "utf8")).trim(), await evaluate("document.querySelector('#quickCode').textContent"));
+  await evaluate("document.querySelector('#languageSelect').value='zh'; document.querySelector('#languageSelect').dispatchEvent(new Event('change'))");
+  assert.equal(await evaluate("document.querySelector('#quickModel').textContent"), setupModel);
+  assert.equal(await evaluate("document.querySelector('.topbar h1').textContent"), "快速接入");
+  await screenshot("ui-quick-connect-zh.png");
+  await evaluate("document.querySelector('#quickTarget').value='shared'; document.querySelector('#quickTarget').dispatchEvent(new Event('change'))");
+  await waitForPageCondition("document.querySelector('#quickShare').checkVisibility()", "share before exporting a remote URL");
+  assert.equal(await evaluate("document.querySelector('#quickAddress').textContent"), "");
+  await clickVisible("#quickShare");
+  await clickVisible("#deskShareMode label:has(input[value=lan]) span");
+  await clickVisible("#deskShareStartLan");
+  await waitForPageCondition("document.querySelector('#deskShareModeStatus').textContent === '局域网共享已开启'", "share the new key");
+  await clickVisible("#shareQuick");
+  await waitForPageCondition("document.querySelector('#quickCode').textContent.includes('192.168.10.5:4311/v1')", "LAN profile uses the shared address");
+  assert.equal(await evaluate("document.querySelector('#quickKey').value"), newKeys[0].id);
+  await clickVisible("#deskShareNav");
+  await waitForPageCondition("!document.querySelector('#deskShareStop').disabled", "stop final test share");
+  await clickVisible("#deskShareStop");
+  await waitForPageCondition("document.querySelector('#deskShareStop').hidden", "local only");
+  assert.equal(await evaluate("sessionStorage.getItem('mock.nativeLanguage')"), "zh");
+  await evaluate("localStorage.removeItem('codex.language')");
+  await cdp.send("Page.reload");
+  await waitForPageCondition("document.querySelector('#deskNext')?.checkVisibility() && document.querySelector('#deskKeyCount').textContent !== '—'", "returning user dashboard");
+  assert.equal(await evaluate("document.documentElement.lang"), "zh-CN");
+  await clickVisible("#deskGuide");
+  await waitForPageCondition("!document.querySelector('#setupCodex').disabled", "Codex action in setup");
+  await clickVisible("#setupCodex");
+  await waitForPageCondition("document.querySelector('#setupCreate').checkVisibility() && !document.querySelector('#setupCreate').disabled", "Codex sign-in in setup");
+  assert.equal(await evaluate("document.querySelector('#setupModel').value"), "gpt-6.2-sol");
+  await clickVisible("#setupBack");
+  await clickVisible("#setupClaude");
+  await evaluate("document.querySelector('#claudeConnectionKey').value = 'fixture-claude-key'");
+  await clickVisible("#syncClaudeConnection");
+  await waitForPageCondition("document.querySelector('#setupCreate').checkVisibility() && document.querySelector('#setupModel').value === 'claude-haiku-5-5'", "Claude sync in setup");
+  assert.equal((await getKeys()).length, afterGuide.length, "selecting a model must not create another key");
+  await screenshot("ui-setup-claude-zh.png");
+  await clickVisible("#setupCreate");
+  await waitForPageCondition("document.querySelector('#setupLocal').checkVisibility()", "Claude key in setup");
+  await clickVisible("#setupLocal");
+  assert.equal(await evaluate("document.querySelector('#quickModel').textContent"), "claude-haiku-5-5");
+  await clickVisible("#quickCheck");
+  await waitForPageCondition("document.querySelector('#quickStatus').dataset.tone === 'ready'", "Claude key check");
+  assert.equal(await evaluate("document.querySelector('#claudeConnectionKey').value"), "");
   assert.deepEqual(await evaluate("window.__desktopErrors"), []);
 
   const visualReport = { report, platformAccountState, englishState, settingsState, lightThemeState, modelState, apiKeyBefore, gatewayDisabledState, usageResetState, advancedChineseState, apiKeyReopened, populatedLightState, revealedKeyState, gatewayMonitorState, projectlessSelection, imageInputState, fileInputState, failureState, dynamicEnglishState, chatGptConnectState, chatGptConnectedState, advancedEnglishState, deletionState, mobileState, claudeConnectionState, desktopCalls, sharingActions };

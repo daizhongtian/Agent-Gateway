@@ -8,12 +8,10 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
+import { writeJson } from "./store-json.js";
 import {
   normalizeApprovalPolicy,
   normalizeEffort,
@@ -87,7 +85,7 @@ function isExpired(record, timestamp = Date.now()) {
   return Boolean(record?.expiresAt && Date.parse(record.expiresAt) <= timestamp);
 }
 
-function usageTokens(value) {
+export function usageTokens(value) {
   const source = value?.usage && typeof value.usage === "object" ? value.usage : value;
   if (!source || typeof source !== "object") return 0;
   const input = tokenCount(source.input_tokens ?? source.inputTokens ?? source.input);
@@ -179,7 +177,7 @@ function storedRecord(value) {
       ? value.reservations.filter((reservation) => reservation
         && typeof reservation.id === "string"
         && typeof reservation.createdAt === "string"
-        && Number.isFinite(Date.parse(reservation.createdAt))).slice(0, 200)
+        && Number.isFinite(Date.parse(reservation.createdAt)))
       : [],
     expiresAt,
     createdAt: typeof value.createdAt === "string" ? value.createdAt : now(),
@@ -265,22 +263,11 @@ export class ApiKeyStore {
 
   #persist(records) {
     if (!this.filePath) return;
-    mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-    const body = `${JSON.stringify({
+    writeJson(this.filePath, {
       version: STORE_VERSION,
-      gateway: {
-        enabled: this.gatewayEnabled,
-        updatedAt: this.gatewayUpdatedAt,
-      },
+      gateway: { enabled: this.gatewayEnabled, updatedAt: this.gatewayUpdatedAt },
       keys: records,
-    }, null, 2)}\n`;
-    try {
-      writeFileSync(temporaryPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      renameSync(temporaryPath, this.filePath);
-    } finally {
-      rmSync(temporaryPath, { force: true });
-    }
+    });
   }
 
   #withWriteLock(callback) {
@@ -509,22 +496,6 @@ export class ApiKeyStore {
     return this.recordTokens(id, null, reservationId);
   }
 
-  assertTaskAllowed(id) {
-    if (typeof id !== "string" || !id) return null;
-    this.#load();
-    const record = this.records.find((entry) => entry.id === id && !entry.revokedAt && !isExpired(entry));
-    if (!record) {
-      throw new HttpError(401, "API_KEY_INACTIVE", "This Gateway API key is no longer active.");
-    }
-    if (record.tokenLimit !== null && tokenCount(record.tokensUsed) >= record.tokenLimit) {
-      throw tooManyRequests(
-        "API_KEY_TOKEN_LIMIT_REACHED",
-        "This Gateway API key has reached its token limit.",
-      );
-    }
-    return publicRecord(record);
-  }
-
   remove(id, context = {}) {
     const ownerId = context.ownerId ?? "local-desktop";
     return this.#withWriteLock(() => {
@@ -607,10 +578,6 @@ export class ApiKeyStore {
       this.records.filter((record) => !record.revokedAt && !isExpired(record)).map((record) => record.id),
     );
     return [...requested].filter((credentialId) => !active.has(credentialId));
-  }
-
-  revokedCredentialIds(credentialIds) {
-    return this.inactiveCredentialIds(credentialIds);
   }
 }
 

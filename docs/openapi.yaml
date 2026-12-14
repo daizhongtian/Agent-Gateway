@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Agent Gateway HTTP API
-  version: 2.1.0
+  version: 4.0.1
   summary: Desktop and standalone coding-agent task gateway
   description: |
     Agent Gateway is an independent community project, not an OpenAI
@@ -96,6 +96,7 @@ paths:
         New inference requests return HTTP 429 after the key reaches its cumulative
         token limit. Because output size is not known in advance, the final accepted
         request can finish above that limit.
+        Non-null `temperature` and `top_p` return HTTP 400 with `unsupported_parameter`.
         A non-null `max_output_tokens` returns HTTP 400 because model tasks do not
         support per-request output token limits.
       security: [{ gatewayKey: [] }]
@@ -136,6 +137,7 @@ paths:
         matching tool-role message. New inference requests return
         HTTP 429 after the key reaches its cumulative token limit; the final accepted
         request can finish above that limit because output size is not known in advance.
+        Non-null `temperature` and `top_p` return HTTP 400 with `unsupported_parameter`.
         A non-null `max_completion_tokens` or `max_tokens` returns HTTP 400 because
         model tasks do not support per-request output token limits.
       security: [{ gatewayKey: [] }]
@@ -1342,7 +1344,9 @@ components:
               - type: object
                 required: [model]
                 properties:
-                  model: { type: string }
+                  model: { type: string, description: Display name }
+                  modelId: { type: string, description: Stable model identifier when known }
+                  provider: { type: string, description: Provider identifier when known }
         credentials:
           type: array
           items:
@@ -1359,6 +1363,7 @@ components:
         enabled: { type: boolean }
         updatedAt: { type: [string, 'null'], format: date-time }
         activeTasks: { type: integer, minimum: 0 }
+        activeKeys: { type: integer, minimum: 0, description: Distinct Gateway Keys with unfinished tasks }
         activeConnections: { type: integer, minimum: 0 }
         cancelledTasks: { type: integer, minimum: 0 }
         closedConnections: { type: integer, minimum: 0 }

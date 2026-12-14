@@ -1,4 +1,10 @@
-"use strict";
+import { normalizeLanguage, translateToEnglish } from "./i18n.js";
+import { escapeHtml, escapeAttribute, markdownToHtml } from "./modules/markdown.js";
+import {
+  firstDefined, usageNumber, asArray, unwrapPayload, emptyUsageSummary, normalizedUsageAggregate, normalizeUsageSnapshot,
+} from "./modules/usage.js";
+import { createSharingUI } from "./modules/sharing.js";
+import { createQuickConnect } from "./modules/quick-connect.js";
 
 (() => {
   const API_BASE = "/api/v1";
@@ -57,802 +63,9 @@
     "Task failed.": "任务执行失败。",
   });
   const LANGUAGE_STORAGE_KEY = "codex.language";
-  const I18N = window.AGENT_GATEWAY_I18N;
-  const CRITICAL_UI_TRANSLATIONS = Object.freeze({
-    ja: Object.freeze({
-      "FIRST-RUN CONFIRMATION · 2026-07-29": "初回起動の確認 · 2026-07-29",
-      "API GATEWAY MONITOR": "API ゲートウェイ監視", "CREATE TASK": "タスク作成", "OPENAI HOST": "OpenAI Host", "REST API": "REST API",
-      "All API keys": "すべての API キー",
-      "Finished calls": "完了した呼び出し", "Host status unavailable": "Host の状態を取得できません", "Loading Host status": "Host 状態を読み込み中", "Waiting for calls": "呼び出し待ち",
-      "DEVELOPER ACCESS": "開発者アクセス", "Model API keys": "モデル API キー",
-      "Create Codex Gateway API keys for other applications. Each key locks the model, reasoning effort, speed, and file permissions; it is not an OpenAI API key.": "他のアプリケーションで使用する Codex Gateway API キーを作成します。各キーにはモデル、推論強度、速度、ファイル権限が固定されます。OpenAI API キーではありません。",
-      "Hashes only": "ハッシュのみ", "Advanced settings": "詳細設定", "Refresh keys": "キーを更新", "Create access key": "アクセスキーを作成",
-      "Callers only submit a prompt and project; the key enforces the runtime configuration.": "呼び出し側はプロンプトとプロジェクトだけを送信し、実行設定はキーによって強制されます。",
-      "Generate API Key": "API キーを生成", "Created keys": "作成済みキー", "Use from other applications": "他のアプリケーションから使用",
-      "Put the key in the Authorization header, not in the URL.": "キーは URL ではなく Authorization ヘッダーに指定します。", "Copy example": "例をコピー",
-      "A valid Bearer token is required.": "有効な Bearer トークンが必要です。",
-    }),
-    ko: Object.freeze({
-      "FIRST-RUN CONFIRMATION · 2026-07-29": "최초 실행 확인 · 2026-07-29",
-      "CREATE TASK": "작업 생성", "Host status unavailable": "Host 상태를 확인할 수 없음", "Loading Host status": "Host 상태 불러오는 중",
-      "DEVELOPER ACCESS": "개발자 액세스", "Model API keys": "모델 API 키",
-      "Create Codex Gateway API keys for other applications. Each key locks the model, reasoning effort, speed, and file permissions; it is not an OpenAI API key.": "다른 애플리케이션에서 사용할 Codex Gateway API 키를 만듭니다. 각 키에는 모델, 추론 강도, 속도와 파일 권한이 고정되며 OpenAI API 키가 아닙니다.",
-      "Hashes only": "해시만 저장", "Advanced settings": "고급 설정", "Refresh keys": "키 새로고침", "Create access key": "액세스 키 만들기",
-      "Callers only submit a prompt and project; the key enforces the runtime configuration.": "호출자는 프롬프트와 프로젝트만 보내며 실행 설정은 키가 강제합니다.",
-      "Generate API Key": "API 키 생성", "Created keys": "생성된 키", "Use from other applications": "다른 애플리케이션에서 사용",
-      "Put the key in the Authorization header, not in the URL.": "키는 URL이 아니라 Authorization 헤더에 넣으세요.", "Copy example": "예제 복사",
-      "A valid Bearer token is required.": "유효한 Bearer 토큰이 필요합니다.",
-    }),
-    es: Object.freeze({
-      "FIRST-RUN CONFIRMATION · 2026-07-29": "CONFIRMACIÓN DEL PRIMER INICIO · 2026-07-29",
-      "Host status unavailable": "Estado del Host no disponible", "Loading Host status": "Cargando el estado del Host",
-      "DEVELOPER ACCESS": "ACCESO PARA DESARROLLADORES", "Model API keys": "Claves API del modelo", "Hashes only": "Solo hashes",
-      "Advanced settings": "Opciones avanzadas", "Refresh keys": "Actualizar claves", "Create access key": "Crear clave de acceso",
-      "Generate API Key": "Generar clave API", "Created keys": "Claves creadas", "Use from other applications": "Usar desde otras aplicaciones",
-      "Put the key in the Authorization header, not in the URL.": "Coloca la clave en el encabezado Authorization, no en la URL.", "Copy example": "Copiar ejemplo",
-      "A valid Bearer token is required.": "Se requiere un token Bearer válido.",
-    }),
-    fr: Object.freeze({
-      "FIRST-RUN CONFIRMATION · 2026-07-29": "CONFIRMATION DU PREMIER DÉMARRAGE · 2026-07-29",
-      "CREATE TASK": "CRÉER UNE TÂCHE", "Host status unavailable": "État du Host indisponible", "Loading Host status": "Chargement de l’état du Host",
-      "DEVELOPER ACCESS": "ACCÈS DÉVELOPPEUR", "Model API keys": "Clés API du modèle", "Hashes only": "Hachages uniquement",
-      "Advanced settings": "Paramètres avancés", "Refresh keys": "Actualiser les clés", "Create access key": "Créer une clé d’accès",
-      "Generate API Key": "Générer une clé API", "Created keys": "Clés créées", "Use from other applications": "Utiliser depuis d’autres applications",
-      "Put the key in the Authorization header, not in the URL.": "Placez la clé dans l’en-tête Authorization, pas dans l’URL.", "Copy example": "Copier l’exemple",
-      "A valid Bearer token is required.": "Un jeton Bearer valide est requis.",
-    }),
-    de: Object.freeze({
-      "FIRST-RUN CONFIRMATION · 2026-07-29": "BESTÄTIGUNG DES ERSTEN STARTS · 2026-07-29",
-      "CREATE TASK": "AUFGABE ERSTELLEN", "Host status unavailable": "Host-Status nicht verfügbar", "Loading Host status": "Host-Status wird geladen",
-      "DEVELOPER ACCESS": "ENTWICKLERZUGANG", "Model API keys": "Modell-API-Schlüssel", "Hashes only": "Nur Hashes",
-      "Advanced settings": "Erweiterte Einstellungen", "Refresh keys": "Schlüssel aktualisieren", "Create access key": "Zugriffsschlüssel erstellen",
-      "Generate API Key": "API-Schlüssel generieren", "Created keys": "Erstellte Schlüssel", "Use from other applications": "Aus anderen Anwendungen verwenden",
-      "Put the key in the Authorization header, not in the URL.": "Den Schlüssel im Authorization-Header und nicht in der URL angeben.", "Copy example": "Beispiel kopieren",
-      "A valid Bearer token is required.": "Ein gültiges Bearer-Token ist erforderlich.",
-    }),
-    pt: Object.freeze({
-      "FIRST-RUN CONFIRMATION · 2026-07-29": "CONFIRMAÇÃO DA PRIMEIRA EXECUÇÃO · 2026-07-29",
-      "CREATE TASK": "CRIAR TAREFA", "Host status unavailable": "Estado do Host indisponível", "Loading Host status": "Carregando o estado do Host",
-      "DEVELOPER ACCESS": "ACESSO DO DESENVOLVEDOR", "Model API keys": "Chaves API do modelo", "Hashes only": "Somente hashes",
-      "Advanced settings": "Configurações avançadas", "Refresh keys": "Atualizar chaves", "Create access key": "Criar chave de acesso",
-      "Generate API Key": "Gerar chave API", "Created keys": "Chaves criadas", "Use from other applications": "Usar em outros aplicativos",
-      "Put the key in the Authorization header, not in the URL.": "Coloque a chave no cabeçalho Authorization, não na URL.", "Copy example": "Copiar exemplo",
-      "A valid Bearer token is required.": "É necessário um token Bearer válido.",
-    }),
-    tr: Object.freeze({
-      "FIRST-RUN CONFIRMATION · 2026-07-29": "İLK ÇALIŞTIRMA ONAYI · 2026-07-29",
-      "Host status unavailable": "Host durumu kullanılamıyor", "Loading Host status": "Host durumu yükleniyor", "OPENAI HOST": "OPENAI HOST", Token: "Token",
-      "DEVELOPER ACCESS": "GELİŞTİRİCİ ERİŞİMİ", "Model API keys": "Model API anahtarları",
-      "Create Codex Gateway API keys for other applications. Each key locks the model, reasoning effort, speed, and file permissions; it is not an OpenAI API key.": "Diğer uygulamalarda kullanmak için Codex Gateway API anahtarları oluşturun. Her anahtar modeli, akıl yürütme düzeyini, hızı ve dosya izinlerini sabitler; OpenAI API anahtarı değildir.",
-      "Hashes only": "Yalnızca hashler", "Advanced settings": "Gelişmiş ayarlar", "Refresh keys": "Anahtarları yenile", "Create access key": "Erişim anahtarı oluştur",
-      "Callers only submit a prompt and project; the key enforces the runtime configuration.": "Çağıran taraf yalnızca istemi ve projeyi gönderir; çalışma zamanı yapılandırmasını anahtar zorunlu kılar.",
-      "Generate API Key": "API anahtarı oluştur", "Created keys": "Oluşturulan anahtarlar", "Use from other applications": "Diğer uygulamalardan kullan",
-      "Put the key in the Authorization header, not in the URL.": "Anahtarı URL’ye değil Authorization başlığına koyun.", "Copy example": "Örneği kopyala",
-      "A valid Bearer token is required.": "Geçerli bir Bearer token gereklidir.",
-    }),
-  });
-  const UPDATE_UI_TRANSLATIONS = Object.freeze({
-    ja: Object.freeze({
-      "Download update": "アップデートをダウンロード", "Download new Portable version": "新しい Portable 版をダウンロード",
-      "Launch new Portable version": "新しい Portable 版を起動", "Restart and install now": "今すぐ再起動してインストール",
-      "Downloading update…": "アップデートをダウンロード中…", "The new Portable version is downloaded and ready to launch.": "新しい Portable 版のダウンロードが完了し、起動できます。",
-      "The update is downloaded and ready to install.": "アップデートのダウンロードが完了し、インストールできます。", "Launching the new Portable version…": "新しい Portable 版を起動中…",
-      "Restarting to install the update…": "アップデートをインストールするため再起動中…", "Agent tasks are still running; finish or cancel them before installing.": "Agent タスクが実行中です。完了またはキャンセルしてからインストールしてください。",
-      "The update failed its security verification and was not installed.": "アップデートのセキュリティ検証に失敗したため、インストールされませんでした。", "Unable to reach the update service. Check your network and try again.": "アップデートサービスに接続できません。ネットワークを確認して再試行してください。",
-      "Update failed.": "アップデートに失敗しました。", "Update download progress": "アップデートのダウンロード進行状況", "Update download failed.": "アップデートのダウンロードに失敗しました。", "Unable to install the update.": "アップデートをインストールできません。",
-    }),
-    ko: Object.freeze({
-      "Download update": "업데이트 다운로드", "Download new Portable version": "새 Portable 버전 다운로드",
-      "Launch new Portable version": "새 Portable 버전 실행", "Restart and install now": "지금 다시 시작하여 설치",
-      "Downloading update…": "업데이트 다운로드 중…", "The new Portable version is downloaded and ready to launch.": "새 Portable 버전이 다운로드되어 실행할 수 있습니다.",
-      "The update is downloaded and ready to install.": "업데이트가 다운로드되어 설치할 수 있습니다.", "Launching the new Portable version…": "새 Portable 버전 실행 중…",
-      "Restarting to install the update…": "업데이트 설치를 위해 다시 시작하는 중…", "Agent tasks are still running; finish or cancel them before installing.": "Agent 작업이 실행 중입니다. 완료하거나 취소한 후 설치하세요.",
-      "The update failed its security verification and was not installed.": "업데이트 보안 검증에 실패하여 설치하지 않았습니다.", "Unable to reach the update service. Check your network and try again.": "업데이트 서비스에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
-      "Update failed.": "업데이트에 실패했습니다.", "Update download progress": "업데이트 다운로드 진행률", "Update download failed.": "업데이트 다운로드에 실패했습니다.", "Unable to install the update.": "업데이트를 설치할 수 없습니다.",
-    }),
-    es: Object.freeze({
-      "Download update": "Descargar actualización", "Download new Portable version": "Descargar la nueva versión Portable",
-      "Launch new Portable version": "Iniciar la nueva versión Portable", "Restart and install now": "Reiniciar e instalar ahora",
-      "Downloading update…": "Descargando actualización…", "The new Portable version is downloaded and ready to launch.": "La nueva versión Portable está descargada y lista para iniciarse.",
-      "The update is downloaded and ready to install.": "La actualización está descargada y lista para instalarse.", "Launching the new Portable version…": "Iniciando la nueva versión Portable…",
-      "Restarting to install the update…": "Reiniciando para instalar la actualización…", "Agent tasks are still running; finish or cancel them before installing.": "Aún hay tareas del Agent en ejecución; termínalas o cancélalas antes de instalar.",
-      "The update failed its security verification and was not installed.": "La actualización no superó la verificación de seguridad y no se instaló.", "Unable to reach the update service. Check your network and try again.": "No se puede acceder al servicio de actualización. Comprueba la red e inténtalo de nuevo.",
-      "Update failed.": "La actualización falló.", "Update download progress": "Progreso de descarga de la actualización", "Update download failed.": "La descarga de la actualización falló.", "Unable to install the update.": "No se puede instalar la actualización.",
-    }),
-    fr: Object.freeze({
-      "Download update": "Télécharger la mise à jour", "Download new Portable version": "Télécharger la nouvelle version Portable",
-      "Launch new Portable version": "Lancer la nouvelle version Portable", "Restart and install now": "Redémarrer et installer maintenant",
-      "Downloading update…": "Téléchargement de la mise à jour…", "The new Portable version is downloaded and ready to launch.": "La nouvelle version Portable est téléchargée et prête à être lancée.",
-      "The update is downloaded and ready to install.": "La mise à jour est téléchargée et prête à être installée.", "Launching the new Portable version…": "Lancement de la nouvelle version Portable…",
-      "Restarting to install the update…": "Redémarrage pour installer la mise à jour…", "Agent tasks are still running; finish or cancel them before installing.": "Des tâches Agent sont encore en cours ; terminez-les ou annulez-les avant l’installation.",
-      "The update failed its security verification and was not installed.": "La mise à jour a échoué à la vérification de sécurité et n’a pas été installée.", "Unable to reach the update service. Check your network and try again.": "Impossible de joindre le service de mise à jour. Vérifiez le réseau et réessayez.",
-      "Update failed.": "La mise à jour a échoué.", "Update download progress": "Progression du téléchargement de la mise à jour", "Update download failed.": "Le téléchargement de la mise à jour a échoué.", "Unable to install the update.": "Impossible d’installer la mise à jour.",
-    }),
-    de: Object.freeze({
-      "Download update": "Update herunterladen", "Download new Portable version": "Neue Portable-Version herunterladen",
-      "Launch new Portable version": "Neue Portable-Version starten", "Restart and install now": "Jetzt neu starten und installieren",
-      "Downloading update…": "Update wird heruntergeladen…", "The new Portable version is downloaded and ready to launch.": "Die neue Portable-Version wurde heruntergeladen und kann gestartet werden.",
-      "The update is downloaded and ready to install.": "Das Update wurde heruntergeladen und kann installiert werden.", "Launching the new Portable version…": "Neue Portable-Version wird gestartet…",
-      "Restarting to install the update…": "Neustart zur Installation des Updates…", "Agent tasks are still running; finish or cancel them before installing.": "Es laufen noch Agent-Aufgaben; schließen Sie sie ab oder brechen Sie sie vor der Installation ab.",
-      "The update failed its security verification and was not installed.": "Die Sicherheitsprüfung des Updates ist fehlgeschlagen; es wurde nicht installiert.", "Unable to reach the update service. Check your network and try again.": "Der Update-Dienst ist nicht erreichbar. Prüfen Sie das Netzwerk und versuchen Sie es erneut.",
-      "Update failed.": "Das Update ist fehlgeschlagen.", "Update download progress": "Downloadfortschritt des Updates", "Update download failed.": "Der Update-Download ist fehlgeschlagen.", "Unable to install the update.": "Das Update kann nicht installiert werden.",
-    }),
-    pt: Object.freeze({
-      "Download update": "Baixar atualização", "Download new Portable version": "Baixar a nova versão Portable",
-      "Launch new Portable version": "Iniciar a nova versão Portable", "Restart and install now": "Reiniciar e instalar agora",
-      "Downloading update…": "Baixando atualização…", "The new Portable version is downloaded and ready to launch.": "A nova versão Portable foi baixada e está pronta para iniciar.",
-      "The update is downloaded and ready to install.": "A atualização foi baixada e está pronta para instalar.", "Launching the new Portable version…": "Iniciando a nova versão Portable…",
-      "Restarting to install the update…": "Reiniciando para instalar a atualização…", "Agent tasks are still running; finish or cancel them before installing.": "Ainda há tarefas do Agent em execução; conclua-as ou cancele-as antes de instalar.",
-      "The update failed its security verification and was not installed.": "A atualização falhou na verificação de segurança e não foi instalada.", "Unable to reach the update service. Check your network and try again.": "Não foi possível acessar o serviço de atualização. Verifique a rede e tente novamente.",
-      "Update failed.": "A atualização falhou.", "Update download progress": "Progresso do download da atualização", "Update download failed.": "O download da atualização falhou.", "Unable to install the update.": "Não foi possível instalar a atualização.",
-    }),
-    tr: Object.freeze({
-      "Download update": "Güncellemeyi indir", "Download new Portable version": "Yeni Portable sürümünü indir",
-      "Launch new Portable version": "Yeni Portable sürümünü başlat", "Restart and install now": "Şimdi yeniden başlat ve yükle",
-      "Downloading update…": "Güncelleme indiriliyor…", "The new Portable version is downloaded and ready to launch.": "Yeni Portable sürümü indirildi ve başlatılmaya hazır.",
-      "The update is downloaded and ready to install.": "Güncelleme indirildi ve yüklenmeye hazır.", "Launching the new Portable version…": "Yeni Portable sürümü başlatılıyor…",
-      "Restarting to install the update…": "Güncellemeyi yüklemek için yeniden başlatılıyor…", "Agent tasks are still running; finish or cancel them before installing.": "Agent görevleri hâlâ çalışıyor; yüklemeden önce tamamlayın veya iptal edin.",
-      "The update failed its security verification and was not installed.": "Güncelleme güvenlik doğrulamasını geçemedi ve yüklenmedi.", "Unable to reach the update service. Check your network and try again.": "Güncelleme hizmetine ulaşılamıyor. Ağınızı kontrol edip yeniden deneyin.",
-      "Update failed.": "Güncelleme başarısız oldu.", "Update download progress": "Güncelleme indirme ilerlemesi", "Update download failed.": "Güncelleme indirilemedi.", "Unable to install the update.": "Güncelleme yüklenemiyor.",
-    }),
-  });
   const THEME_STORAGE_KEY = "codex.theme";
   const LOCAL_TERMS_VERSION = "2026-07-29";
   const LOCAL_TERMS_STORAGE_KEY = "agent-gateway.local-terms.accepted-version";
-  const EN_TEXT = Object.freeze({
-    "只有这台电脑可以调用本机 API。": "This API address is for use on this computer.",
-    "同一局域网的设备可调用，无需服务器账号。": "Devices on the same local network can connect without a platform account.",
-    "连接 Wi-Fi 或有线网络后再开启共享。": "Connect to Wi-Fi or Ethernet to enable sharing.",
-    "通过平台 Relay 共享。自建服务器可在高级设置中填写。": "Share through the platform Relay. Set a self-hosted server under Advanced.",
-    "在本机运行示例，按提示粘贴 Key。": "Run the command on this computer and paste the key when prompted.",
-    "在同一局域网的电脑运行示例。共享时请保持 Agent Gateway 运行。": "Run the command on a computer on the same local network. Keep Agent Gateway running.",
-    "没有可用的局域网地址。请连接 Wi-Fi 或有线网络后重试。": "No LAN address is available. Connect to Wi-Fi or Ethernet and try again.",
-    "局域网地址已改变。请重新启用共享。": "The LAN address changed. Enable sharing again.",
-    "无法监听局域网地址。请选择其他网络适配器后重试。": "Cannot listen on this address. Select a different network adapter and try again.",
-    "无法从本机读取此 Key。可使用已保存的 Key，或创建一枚新的。": "This key cannot be recovered from this computer. Use your saved copy or create a new key.",
-    "请输入平台的 HTTPS 首页地址。": "Enter the platform's HTTPS homepage address.",
-    "此电脑不信任 HTTPS 证书。请联系管理员检查证书。": "This computer does not trust the HTTPS certificate. Ask your administrator to check it.",
-    "该地址未返回兼容的 Agent Gateway 平台配置。": "This address did not return a compatible Agent Gateway Platform configuration.",
-    "无法访问平台。请检查地址、公司网络或 VPN。": "Cannot reach the platform. Check the address, company network, or VPN.",
-    "平台未返回有效的 HTTPS API 地址。请联系管理员检查配置。": "The platform did not return a valid HTTPS API address. Ask your administrator to check its configuration.",
-    "请让管理员启用平台 Relay，并配置 WSS 地址。": "Ask your administrator to enable the platform Relay and set its WSS address.",
-    "转发连接失败。请检查 Relay 地址、HTTPS 证书和网络。": "The Relay connection failed. Check the Relay address, HTTPS certificate, and network.",
-    "转发已连接，但平台尚未确认设备在线。请重试。": "The Relay connected, but the platform did not confirm the device is online. Try again.",
-    "设备凭据已失效。重新启用共享可重新配对。": "The pairing credential expired. Enable sharing again to pair this device.",
-    "请先开启本机 Host。": "Enable the local Host first.",
-    "公网 DNS 未能解析 API 域名。请检查域名记录。": "Public DNS did not resolve the API domain. Check its DNS records.",
-    "API 地址未要求 Gateway Key，已停止共享。": "Sharing stopped because the API address did not require a Gateway Key.",
-    "无法访问共享 API 地址。请检查网络和 HTTPS 证书。": "Cannot reach the shared API address. Check the network and HTTPS certificate.",
-    "操作失败，请重新检测后重试。": "The operation failed. Check the connection and try again.",
-    "共享检查失败。请检查平台的 API 地址与 Relay。": "Sharing verification failed. Check the platform API address and Relay.",
-    "未能完成登录，请在浏览器授权后重试。": "Sign-in did not finish. Complete authorization in your browser and try again.",
-    "无法保存服务器设置，请重试。": "Server settings could not be saved. Try again.",
-    "无法读取此 Gateway Key。": "Unable to retrieve this Gateway Key.",
-    "设置": "Settings",
-    "打开设置": "Open settings",
-    "关闭设置": "Close settings",
-    "在这里管理外观、本地 API 端口、免费公网 Host、更新和诊断。": "Manage appearance, the local API port, free public Host, updates, and diagnostics.",
-    "在这里管理外观、本地 API 端口、更新和诊断；Online Host 由平台账号管理。": "Manage appearance, the local API port, updates, and diagnostics; Online Host is managed through your platform account.",
-    "设置工具已就绪": "Settings tools are ready",
-    "仅桌面应用支持更新与诊断。": "Updates and diagnostics are available in the desktop app only.",
-    "最小化到托盘": "Minimize to tray",
-    "关闭或最小化窗口后保持 Host 与本地 API 运行": "Keep the Host and local API running after closing or minimizing the window",
-    "已开启托盘模式，关闭窗口后 Host 将继续运行。": "Tray mode enabled. The Host will keep running after the window closes.",
-    "托盘模式已关闭，关闭窗口将退出程序。": "Tray mode disabled. Closing the window will exit the application.",
-    "无法更新托盘设置。": "Unable to update the tray setting.",
-    "固定 API 端口": "Fixed API port",
-    "默认为 4310；修改后重启程序生效": "Defaults to 4310; restart the app after changing it",
-    "当前由 CODEX_DESKTOP_PORT 覆盖；保存值将在移除变量后生效": "Currently overridden by CODEX_DESKTOP_PORT; the saved value applies after removing it",
-    "保存": "Save",
-    "免费公网 Host": "Free public Host",
-    "正在检查 Tailscale 与 Funnel 状态…": "Checking Tailscale and Funnel status…",
-    "刷新公网 Host 状态": "Refresh public Host status",
-    "刷新": "Refresh",
-    "开启公网": "Go online",
-    "关闭公网": "Turn off public Host",
-    "确认公开到互联网": "Confirm public access",
-    "正在检查": "Checking",
-    "正在开启…": "Going online…",
-    "正在关闭…": "Turning off…",
-    "已连接，等待开启": "Connected, ready to enable",
-    "公网已开启": "Public Host online",
-    "尚未安装": "Not installed",
-    "等待 Tailscale 连接": "Waiting for Tailscale",
-    "配置冲突": "Configuration conflict",
-    "状态不可用": "Status unavailable",
-    "安装 Tailscale": "Install Tailscale",
-    "打开操作页面": "Open action page",
-    "复制 base_url": "Copy base_url",
-    "公网调用必须使用 ": "Public calls must use ",
-    "；管理员凭据不会通过此处分享。电脑和本程序必须保持运行。": "; administrator credentials are never shared here. Keep this computer and app running.",
-    "公网 base_url 已复制。": "Public base_url copied.",
-    "公网 Host 已开启。请保持本程序运行。": "Public Host is online. Keep this app running.",
-    "公网 Host 已关闭。": "Public Host is offline.",
-    "本地 Host": "Local Host",
-    "公网 Host": "Public Host",
-    "公网未开启": "Public offline",
-    "查看公网 Host": "View Public Host",
-    "切换到本地 Host": "Switch to Local Host",
-    "公网 Host 未开启": "Public Host is offline",
-    "公网 Host 尚未开启，请在设置中开启。": "The Public Host is offline. Enable it in Settings.",
-    "检查公网": "Check online",
-    "检查公网 Host": "Check Public Host",
-    "检查中…": "Checking…",
-    "再次检查": "Check again",
-    "仅桌面应用可以检查公网 Host。": "Public Host checks are available only in the desktop app.",
-    "正在从外部地址检查公网 Host…": "Checking the Public Host through its external address…",
-    "公网 Host 检查成功。": "Public Host check passed.",
-    "公网 Host 检查失败。": "Public Host check failed.",
-    "API Host 当前已关闭，公网请求仍会返回 503；请在首页重新开启 Host。": "The API Host is disabled, so public requests still return 503. Re-enable it on the dashboard.",
-    "仅桌面应用支持一键 Tailscale Funnel。": "One-click Tailscale Funnel is available only in the desktop app.",
-    "外观模式": "Appearance",
-    "选择适合当前环境的界面颜色": "Choose interface colors for your environment",
-    "暗色": "Dark",
-    "亮色": "Light",
-    "已切换为暗色模式。": "Dark mode enabled.",
-    "已切换为亮色模式。": "Light mode enabled.",
-    "正式版与本地数据": "Release & local data",
-    "条款、隐私与安全": "Terms, privacy & security",
-    "查看当前版本的本地法律和安全说明": "Review the current local legal and security notices",
-    "使用 Agent Gateway 前请确认": "Before using Agent Gateway",
-    "Agent Gateway 是个人维护的开源项目。默认服务仅监听本机；模型调用可能把提示词和你授权的文件交给所使用的 Coding Agent 与模型服务商处理。": "Agent Gateway is an individually maintained open-source project. The service listens locally by default; model calls may send prompts and files you authorize to the selected coding agent and model provider.",
-    "本地优先：": "Local-first:",
-    "安装本身不会自动公开你的电脑或 API。": "Installation alone does not expose your computer or API to the internet.",
-    "保护密钥：": "Protect keys:",
-    " 是敏感 Gateway Key，不是 OpenAI API Key。": " is a sensitive Gateway key, not an OpenAI API key.",
-    "最低权限：": "Least privilege:",
-    "AI Agent 可在授权范围内读取、修改或删除文件。": "An AI agent may read, change, or delete files within the permissions you grant.",
-    "法律与安全文件": "Legal and security documents",
-    "本地版使用条款": "Desktop Terms",
-    "隐私说明": "Privacy Notice",
-    "安全说明": "Security Policy",
-    "我同意《本地版安装与使用确认》，并确认已阅读《隐私说明》和《安全说明》。": "I agree to the Desktop Installation and Use Terms and acknowledge the Privacy Notice and Security Policy.",
-    "同意并进入 Agent Gateway": "Agree and open Agent Gateway",
-    "如果不同意，请关闭本程序。新条款版本发布后可能需要再次确认。": "If you do not agree, close the application. A new terms version may require renewed acceptance.",
-    "检查 GitHub 正式版本，安全备份本地 API Key 与用量，并导出不含密钥和提示词的诊断报告。": "Check GitHub releases, safely back up local API keys and usage, and export diagnostics without keys or prompts.",
-    "当前版本": "Current version",
-    "检查更新": "Check for updates",
-    "连接 GitHub Releases，不会上传项目数据": "Connects to GitHub Releases without uploading project data",
-    "查看新版本": "View new version",
-    "下载更新": "Download update",
-    "下载新版 Portable": "Download new Portable version",
-    "启动新版 Portable": "Launch new Portable version",
-    "立即重启并安装": "Restart and install now",
-    "正在下载更新…": "Downloading update…",
-    "新版 Portable 已下载，可以启动。": "The new Portable version is downloaded and ready to launch.",
-    "更新已下载，可以重启安装。": "The update is downloaded and ready to install.",
-    "正在启动新版 Portable…": "Launching the new Portable version…",
-    "正在重启并安装更新…": "Restarting to install the update…",
-    "仍有 Agent 任务正在运行；请完成或取消任务后再安装。": "Agent tasks are still running; finish or cancel them before installing.",
-    "更新文件安全校验失败，未执行安装。": "The update failed its security verification and was not installed.",
-    "无法连接更新服务，请检查网络后重试。": "Unable to reach the update service. Check your network and try again.",
-    "更新操作失败。": "Update failed.",
-    "更新下载进度": "Update download progress",
-    "更新下载失败。": "Update download failed.",
-    "无法安装更新。": "Unable to install the update.",
-    "打开 GitHub Release 页面": "Open the GitHub Release page",
-    "导出备份": "Export backup",
-    "API Key 使用 Windows 加密形式保存": "API keys remain encrypted with Windows secure storage",
-    "恢复备份": "Restore backup",
-    "恢复前自动创建回滚副本并重启": "Creates a rollback copy before restoring and restarting",
-    "导出诊断": "Export diagnostics",
-    "不包含提示词、附件内容或认证信息": "Excludes prompts, attachment contents, and authentication data",
-    "正式版工具已就绪": "Release tools are ready",
-    "升级与普通卸载不会删除本地数据": "Updates and normal uninstall keep local data",
-    "正在检查 GitHub 更新…": "Checking GitHub for updates…",
-    "当前已是最新版本。": "You are using the latest version.",
-    "发现可用的新版本。": "A new version is available.",
-    "仅桌面应用支持正式版工具。": "Release tools are available in the desktop app only.",
-    "备份已导出。": "Backup exported.",
-    "备份导出失败。": "Backup export failed.",
-    "备份已恢复，应用正在重启。": "Backup restored. The app is restarting.",
-    "备份恢复失败。": "Backup restore failed.",
-    "诊断报告已导出。": "Diagnostics exported.",
-    "诊断导出失败。": "Diagnostics export failed.",
-    "更新检查失败。": "Update check failed.",
-    "正在导出备份…": "Exporting backup…",
-    "正在恢复备份…": "Restoring backup…",
-    "正在导出诊断…": "Exporting diagnostics…",
-    "任务历史": "Task history",
-    "Agent Gateway 首页": "Agent Gateway home",
-    "关闭任务历史": "Close task history",
-    "新建任务": "New task",
-    "API 测试台": "API Test Bench",
-    "辅助诊断工具": "Secondary diagnostic tool",
-    "关闭 API 测试台": "Close API Test Bench",
-    "关闭测试台": "Close test bench",
-    "最近调用": "Recent calls",
-    "最近任务": "Recent tasks",
-    "刷新历史任务": "Refresh task history",
-    "刷新": "Refresh",
-    "本地 API": "Local API",
-    "API Key 与用量": "API Keys & Usage",
-    "未登录": "Not signed in",
-    "登录平台以启用 Online Host": "Sign in to enable Online Host",
-    "平台账号": "Platform account",
-    "平台首页": "Platform homepage",
-    "本地首页": "Local homepage",
-    "公网首页": "Public homepage",
-    "打开平台首页": "Open platform homepage",
-    "打开本地首页": "Open local homepage",
-    "打开公网首页": "Open public homepage",
-    "无法打开平台首页。": "Could not open the platform homepage.",
-    "登录后可通过平台启用 Online Host，无需安装 Tailscale。": "Sign in to enable Online Host through the platform without installing Tailscale.",
-    "在浏览器中安全登录": "Sign in securely in your browser",
-    "将在你的 Platform 页面打开登录或注册。验证成功后会自动返回本应用。": "Your Platform page will open for sign-in or registration, then return to this app automatically.",
-    "打开 Platform": "Open Platform",
-    "使用系统浏览器访问你的平台": "Visit your platform in the system browser",
-    "登录或创建账号": "Sign in or create an account",
-    "邮箱和密码只提交给平台服务器": "Your email and password are submitted only to the platform server",
-    "自动返回": "Return automatically",
-    "一次性授权完成后保持登录": "Stay signed in after one-time authorization",
-    "前往 Platform 登录": "Continue to Platform",
-    "正在等待浏览器授权…": "Waiting for browser authorization…",
-    "应用不会接收你的平台密码；授权凭证将由 Windows 安全存储加密。": "The app never receives your platform password; authorization credentials are encrypted with Windows secure storage.",
-    "浏览器授权成功。": "Browser authorization completed.",
-    "无法完成浏览器授权。": "Could not complete browser authorization.",
-    "关闭账号设置": "Close account settings",
-    "账号操作": "Account action",
-    "登录": "Sign in",
-    "创建账号": "Create account",
-    "邮箱": "Email",
-    "密码": "Password",
-    "登录信息将由 Windows 安全存储加密，下次启动无需重复登录。": "Your session is encrypted with Windows secure storage, so you stay signed in after restarting.",
-    "已登录": "Signed in",
-    "正在验证 Online Host…": "Verifying Online Host…",
-    "Online Host 已启用": "Online Host enabled",
-    "尚未启用": "Not enabled",
-    "启用 Online Host": "Enable Online Host",
-    "关闭 Online Host": "Disable Online Host",
-    "退出登录": "Sign out",
-    "正在连接平台…": "Connecting to platform…",
-    "平台登录成功。": "Signed in to the platform.",
-    "平台账号已创建。": "Platform account created.",
-    "已退出平台账号。": "Signed out of the platform.",
-    "Online Host 已通过平台启用。": "Online Host enabled through the platform.",
-    "Online Host 已关闭。": "Online Host disabled.",
-    "请先登录平台。": "Sign in to the platform first.",
-    "仅桌面应用支持平台登录。": "Platform sign-in is available in the desktop app only.",
-    "无法退出平台账号。": "Could not sign out of the platform account.",
-    "连接平台失败。请确认本地 Platform 正在运行。": "Could not connect to the platform. Make sure the local Platform is running.",
-    "打开任务历史": "Open task history",
-    "Codex API 控制台": "Codex API Console",
-    "生成密钥、调用 Codex、追踪用量": "Generate keys, run Codex, and track usage",
-    "API Gateway 监控": "API Gateway Monitor",
-    "监控其他程序对 Codex 的实时调用、连接、状态、耗时和 Token，用 API Key 筛选指定调用方。": "Monitor Codex calls, connections, status, latency, and tokens from other applications, filtered by API key.",
-    "API Gateway 实时指标": "Live API Gateway metrics",
-    "外部 API 任务": "External API tasks",
-    "活动连接": "Active connections",
-    "SSE 与 WebSocket": "SSE and WebSocket",
-    "累计调用": "Cumulative calls",
-    "累计 Token": "Cumulative tokens",
-    "全部 API Key": "All API keys",
-    "当前筛选范围": "Current filter",
-    "平均耗时": "Average latency",
-    "已结束调用": "Finished calls",
-    "API 调用记录": "API call history",
-    "监控": "Monitor",
-    "选择要监控的 API Key": "Select an API key to monitor",
-    "等待 API 调用": "Waiting for API calls",
-    "其他程序使用 Gateway Key 后，请求会显示在这里。": "Requests appear here after another application uses a Gateway key.",
-    "汇总所有外部程序调用，不包含本地 API 测试台任务。": "Aggregates calls from external applications and excludes local API Test Bench tasks.",
-    "模型": "Model",
-    "多个模型": "Multiple models",
-    "权限": "Permission",
-    "按 Key 配置": "Configured per key",
-    "上次调用": "Latest call",
-    "暂无": "None yet",
-    "最近状态": "Latest status",
-    "等待调用": "Waiting for calls",
-    "Token 统计中": "Calculating tokens",
-    "外部 API": "External API",
-    "已删除的 Key": "Deleted key",
-    "无项目": "No project",
-    "项目": "Project",
-    "管理 API Key": "Manage API keys",
-    "Host 状态不可用": "Host status unavailable",
-    "0 个任务含 Token 数据": "0 tasks include token data",
-    "是敏感 Gateway Key，不是 OpenAI API Key。": "is a sensitive Gateway key, not an OpenAI API key.",
-    "用于验证模型、项目、权限和附件链路；它不是首页的主要工作流。": "Use this to validate models, projects, permissions, and file flows; it is not the primary home workflow.",
-    "正在连接": "Connecting",
-    "本地用户": "Local user",
-    "本地": "Local",
-    "Codex 运行环境": "Codex environment",
-    "自动检查本机组件和登录状态；默认检测不会调用模型，也不会消耗 Token。": "Automatically checks local components and login status. The default check never calls a model or consumes tokens.",
-    "正在检测": "Checking",
-    "重新检测": "Check again",
-    "内置 Codex 运行组件": "Bundled Codex runtime",
-    "验证打包组件与版本": "Validates the packaged component and version",
-    "外部 Codex CLI": "External Codex CLI",
-    "Codex 桌面 App": "Codex desktop app",
-    "Codex 账号": "Codex account",
-    "可选组件": "Optional component",
-    "只检查登录状态，不读取密钥": "Checks login status only and never reads credentials",
-    "首次使用指引": "First-use guide",
-    "请先完成 Codex 登录，然后重新检测。": "Sign in to Codex, then run the check again.",
-    "连接 ChatGPT": "Connect to ChatGPT",
-    "正在等待浏览器授权…": "Waiting for browser sign-in…",
-    "取消登录": "Cancel sign-in",
-    "Codex 登录已取消。": "Codex sign-in cancelled.",
-    "Codex 登录超时，请重试。": "Codex sign-in timed out. Try again.",
-    "点击连接 ChatGPT，在浏览器中完成登录；程序随后会自动重新检测。": "Select Connect to ChatGPT and complete sign-in in your browser. The app will then check again automatically.",
-    "ChatGPT 已连接。": "Connected to ChatGPT.",
-    "供应商": "Provider",
-    "Claude 未连接": "Claude is not connected",
-    "连接 Claude": "Connect Claude",
-    "同步 Claude 模型": "Sync Claude models",
-    "Claude API Key 已验证，模型已同步。": "Claude key verified and models synced.",
-    "Claude 模型已同步": "Claude models synced",
-    "Claude API Key 已配置": "Claude API key configured",
-    "Claude API Key 未通过认证。": "Claude API key authentication failed.",
-    "无法同步 Claude 模型，请检查网络和 API Key。": "Could not sync Claude models. Check the network and API key.",
-    "请输入 Claude Console API Key。": "Enter a Claude Console API key.",
-    "Codex 模型同步失败，暂用已有列表。": "Could not sync Codex models. Using the existing list.",
-    "无法启动 ChatGPT 登录，请重试或复制 codex login 命令。": "Unable to start ChatGPT sign-in. Try again or copy the codex login command.",
-    "仅桌面应用支持连接 ChatGPT。": "Connect to ChatGPT is available in the desktop app only.",
-    "Codex 登录命令": "Codex login command",
-    "复制登录命令": "Copy login command",
-    "本地只读检测": "Local read-only check",
-    "等待首次检测": "Waiting for the first check",
-    "环境已就绪": "Environment ready",
-    "需要登录": "Login required",
-    "需要检查": "Needs attention",
-    "环境不可用": "Environment unavailable",
-    "系统不支持": "Unsupported system",
-    "可用": "Available",
-    "组件缺失": "Component missing",
-    "组件异常": "Component error",
-    "请重新安装完整版本": "Reinstall the complete application",
-    "无法启动内置 Codex 运行组件": "The bundled Codex runtime could not start",
-    "不支持当前系统架构": "This system architecture is not supported",
-    "已安装": "Installed",
-    "未安装（可选）": "Not installed (optional)",
-    "不影响内置组件运行": "The bundled runtime can still work",
-    "无法启动外部 Codex CLI": "The external Codex CLI could not start",
-    "无法检测": "Could not check",
-    "Windows 应用状态检测不可用": "Windows app detection is unavailable",
-    "已登录": "Signed in",
-    "未登录": "Not signed in",
-    "状态未知": "Status unknown",
-    "ChatGPT 登录": "Signed in with ChatGPT",
-    "API Key 登录": "Signed in with API key",
-    "Codex 认证可用": "Codex authentication available",
-    "运行 codex login 后重新检测": "Run codex login, then check again",
-    "登录状态无法确认，请重新检测": "Login status could not be confirmed. Check again.",
-    "运行组件需要修复": "Runtime needs repair",
-    "内置运行组件不完整，请重新安装完整版本。": "The bundled runtime is incomplete. Reinstall the complete application.",
-    "登录后即可使用": "Sign in to continue",
-    "在 PowerShell 中运行 codex login，完成登录后点击重新检测。": "Run codex login in PowerShell, then click Check again after signing in.",
-    "需要确认登录状态": "Login status needs confirmation",
-    "未能确认 Codex 登录状态，请稍后重新检测。": "Codex login status could not be confirmed. Try the check again later.",
-    "仅桌面应用支持检测": "Checks are available in the desktop app only",
-    "请通过 Agent Gateway 桌面应用运行环境检测。": "Run the environment check from the Agent Gateway desktop app.",
-    "检测失败": "Check failed",
-    "环境检测失败，请稍后重试。": "The environment check failed. Try again later.",
-    "登录命令已复制。": "Login command copied.",
-    "模型 API Key": "Model API Keys",
-    "为其他程序创建 Codex Gateway API Key。每枚 Key 会锁定模型、推理强度、速度和文件权限；它不是 OpenAI API Key。": "Create Codex Gateway API keys for other applications. Each key locks the model, reasoning effort, speed, and file permissions; it is not an OpenAI API key.",
-    "Host 已开启": "Host enabled",
-    "Host 已关闭": "Host disabled",
-    "关闭 Host": "Disable Host",
-    "开启 Host": "Enable Host",
-    "仅保存哈希": "Hashes only",
-    "高级设置": "Advanced settings",
-    "API 高级设置": "API advanced settings",
-    "管理每枚 Gateway Key 的 Token 上限和自动销毁时间。": "Manage the token limit and automatic deletion time for each Gateway key.",
-    "关闭 API 高级设置": "Close API advanced settings",
-    "选择 API Key": "Select API key",
-    "Token 上限": "Token limit",
-    "达到上限后拒绝新的 AI 任务；留空表示不限制。": "New AI tasks are rejected after the limit is reached. Leave it blank for unlimited usage.",
-    "最大累计 Token": "Maximum cumulative tokens",
-    "不限制": "Unlimited",
-    "当前用量：—": "Current usage: —",
-    "到期销毁": "Disable after",
-    "到期后永久删除 Key 和本机保存的加密副本。": "Permanently delete the key and its locally stored encrypted copy when it expires.",
-    "销毁倒计时": "Disable after",
-    "永不销毁": "Never",
-    "1 小时后": "After 1 hour",
-    "24 小时后": "After 24 hours",
-    "7 天后": "After 7 days",
-    "30 天后": "After 30 days",
-    "90 天后": "After 90 days",
-    "自定义时间": "Custom date and time",
-    "销毁时间": "Deletion time",
-    "当前设置：永不销毁": "Current setting: Never",
-    "设置保存在 Host 电脑，并由服务端强制执行。": "Settings are stored on the Host computer and enforced by the server.",
-    "取消": "Cancel",
-    "保存设置": "Save settings",
-    "尚未创建可管理的 API Key。": "No API keys are available to manage.",
-    "API Key 高级设置已保存。": "API key advanced settings saved.",
-    "无法保存 API Key 高级设置。": "Unable to save API key advanced settings.",
-    "请输入有效的 Token 上限。": "Enter a valid token limit.",
-    "请选择未来的销毁时间。": "Choose a deletion time in the future.",
-    "管理此 API Key": "Manage this API key",
-    "已达 Token 上限": "Token limit reached",
-    "刷新密钥": "Refresh keys",
-    "创建访问密钥": "Create access key",
-    "调用方只需提交 prompt 和项目，运行配置由 Key 强制应用。": "Callers only submit a prompt and project; the key enforces the runtime configuration.",
-    "密钥名称": "Key name",
-    "例如：构建机器人": "For example: Build bot",
-    "文件权限": "File permissions",
-    "只读": "Read only",
-    "仅项目": "Project only",
-    "生成 API Key": "Generate API Key",
-    "安全保存": "Secure storage",
-    "之后可点击眼睛再次查看": "Use the eye button to view it again later",
-    "新生成的 API Key": "Newly generated API key",
-    "复制": "Copy",
-    "隐藏": "Hide",
-    "完整密钥已通过 Windows 安全存储加密保存在本机。": "The full key is encrypted locally with Windows secure storage.",
-    "已创建的密钥": "Created keys",
-    "正在读取…": "Loading…",
-    "正在读取本机密钥…": "Loading local keys…",
-    "其他程序调用": "Use from other applications",
-    "把 Key 放入 Authorization 请求头，不要放在 URL 中。": "Put the key in the Authorization header, not in the URL.",
-    "复制示例": "Copy example",
-    "Codex 用量": "Codex Usage",
-    "持续累计所有桌面任务和 API Key 调用，跨越程序重启保存，直到手动 Reset。": "Continuously totals all desktop tasks and API key calls, persists across restarts, and continues until manually reset.",
-    "等待任务数据": "Waiting for task data",
-    "再次确认": "Confirm again",
-    "刷新统计": "Refresh stats",
-    "总 Token": "Total tokens",
-    "任务总数": "Total tasks",
-    "成功率": "Success rate",
-    "已结束任务": "Finished tasks",
-    "输入 Token": "Input tokens",
-    "包含缓存输入": "Includes cached input",
-    "输出 Token": "Output tokens",
-    "模型输出": "Model output",
-    "缓存 Token": "Cached tokens",
-    "输入缓存命中": "Input cache hits",
-    "推理 Token": "Reasoning tokens",
-    "输出中的推理用量": "Reasoning used in output",
-    "Token 构成": "Token breakdown",
-    "缓存是输入的一部分，推理是输出的一部分。": "Cached tokens are part of input; reasoning tokens are part of output.",
-    "输入占比": "Input share",
-    "输出占比": "Output share",
-    "输入缓存率": "Input cache rate",
-    "输出推理占比": "Output reasoning share",
-    "模型用量": "Model usage",
-    "显示全部有任务记录的模型，包含运行中与零 Token 任务。": "Shows every model with recorded tasks, including running and zero-token tasks.",
-    "全部模型": "All models",
-    "运行任务后显示模型分布": "Model distribution appears after tasks run",
-    "想让 Codex 完成什么？": "What should Codex do?",
-    "描述目标、约束和验收标准，剩下的交给 Codex。": "Describe the goal, constraints, and acceptance criteria, then leave the rest to Codex.",
-    "本地优先": "Local first",
-    "任务描述": "Task description",
-    "已选择的图片": "Selected images",
-    "已选择的附件": "Selected attachments",
-    "添加图片": "Add images",
-    "添加附件": "Add files",
-    "添加图片（PNG、JPEG、WebP）": "Add images (PNG, JPEG, WebP)",
-    "添加 PDF、Office、代码、文本、压缩包或图片": "Add PDF, Office, code, text, archive, or image files",
-    "移除图片": "Remove image",
-    "移除附件": "Remove attachment",
-    "例如：分析这个项目，修复登录页面的状态同步问题，并为关键流程补充测试……": "For example: Analyze this project, fix state synchronization on the login page, and add tests for critical flows…",
-    "运行": "Run",
-    "工作目录": "Working directory",
-    "工作目录模式": "Working directory mode",
-    "使用项目": "Use project",
-    "无项目": "No project",
-    "选择 Codex 可访问的项目": "Select a project Codex can access",
-    "选择目录": "Choose folder",
-    "桌面端将打开 Windows 原生目录选择器": "The desktop app will open the native Windows folder picker",
-    "文件修改权限": "File modification permission",
-    "不修改文件": "Do not modify files",
-    "推荐": "Recommended",
-    "完全访问": "Full access",
-    "谨慎使用": "Use with caution",
-    "自动拒绝需确认操作": "Automatically reject approval-required actions",
-    "SDK 非交互任务中，需要人工批准的敏感操作会被拒绝": "In non-interactive SDK tasks, sensitive actions that require human approval are rejected",
-    "自动拒绝需要人工批准的操作": "Automatically reject actions requiring human approval",
-    "Codex 运行配置": "Codex runtime configuration",
-    "已就绪": "Ready",
-    "为当前配置生成 API Key": "Generate an API key for this configuration",
-    "选项": "Options",
-    "运行任务": "Run task",
-    "取消任务": "Cancel task",
-    "任务运行信息": "Task execution information",
-    "运行状态": "Run status",
-    "等待任务": "Waiting for task",
-    "已用时间": "Elapsed time",
-    "当前任务": "Current task",
-    "执行步骤": "Execution steps",
-    "尚未开始": "Not started",
-    "文件变更": "File changes",
-    "已检测": "Detected",
-    "当前模型": "Current model",
-    "执行时间线": "Execution timeline",
-    "尚无任务": "No task",
-    "等待开始": "Waiting to start",
-    "提交任务后，Codex 的执行步骤会显示在这里。": "After you submit a task, Codex execution steps will appear here.",
-    "实时日志": "Live logs",
-    "自动滚动": "Auto-scroll",
-    "清空日志": "Clear logs",
-    "Codex 实时日志": "Codex live logs",
-    "日志流已就绪": "Log stream ready",
-    "运行任务后，命令、工具调用和执行反馈将在这里实时出现。": "Commands, tool calls, and execution feedback will appear here in real time after a task starts.",
-    "最终结果": "Final result",
-    "结果将在任务完成后呈现": "The result will appear when the task is complete",
-    "支持 Markdown 标题、列表、引用和代码块。": "Supports Markdown headings, lists, quotes, and code blocks.",
-    "数据默认保留在本机": "Data stays on this device by default",
-    "等待执行": "Queued",
-    "准备中": "Preparing",
-    "正在启动": "Starting",
-    "运行中": "Running",
-    "正在取消": "Cancelling",
-    "已取消": "Cancelled",
-    "已完成": "Completed",
-    "执行失败": "Execution failed",
-    "发生错误": "Error",
-    "任务已进入执行队列。": "Task entered the execution queue.",
-    "Codex 运行进程已启动。": "Codex worker started.",
-    "Codex 会话已建立。": "Codex thread started.",
-    "Codex 正在处理任务。": "Codex is working.",
-    "Codex 本轮执行完成。": "Codex turn completed.",
-    "任务已完成。": "Task completed.",
-    "任务执行失败。": "Task failed.",
-    "本地服务响应超时，请确认服务仍在运行。": "The local service timed out. Confirm that it is still running.",
-    "无法连接本地 Codex 服务，请检查应用服务状态。": "Could not connect to the local Codex service. Check the application service status.",
-    "关闭通知": "Dismiss notification",
-    "本地服务在线": "Local service online",
-    "服务离线": "Service offline",
-    "模型设置已恢复默认值。": "Model settings restored to defaults.",
-    "未命名任务": "Untitled task",
-    "刚刚": "Just now",
-    "等待统计数据": "Waiting for usage data",
-    "还没有历史任务": "No task history yet",
-    "运行第一个任务后，它会保留在这里。": "Your first task will appear here after it runs.",
-    "日志流已就绪": "Log stream ready",
-    "任务结束": "Task ended",
-    "运行日志": "Run log",
-    "步骤": "Step",
-    "无法加载任务历史。": "Unable to load task history.",
-    "无法读取累计用量。": "Unable to load cumulative usage.",
-    "累计用量已重置，将从下一项新任务开始统计。": "Cumulative usage was reset and will resume with the next task.",
-    "用量重置失败。": "Failed to reset usage.",
-    "任务数据格式无效。": "Invalid task data format.",
-    "无法读取任务详情。": "Unable to load task details.",
-    "浏览器仅能提供目录名称；桌面应用可获取完整 Windows 路径": "The browser can only provide the folder name; the desktop app can obtain the full Windows path",
-    "已选择：": "Selected:",
-    "无项目 · 隔离临时工作区": "No project · Isolated temporary workspace",
-    "每次任务使用全新的临时目录，任务结束后自动清理": "Each task uses a fresh temporary directory that is cleaned up when the task finishes",
-    "可粘贴 Windows 完整路径，或使用原生目录选择器": "Paste a full Windows path or use the native folder picker",
-    "请选择有效的项目目录。": "Choose a valid project directory.",
-    "服务未返回有效的项目信息。": "The service did not return valid project information.",
-    "无法注册项目目录，请确认路径存在且有权访问。": "Unable to register the project directory. Confirm the path exists and is accessible.",
-    "项目目录已更新。": "Project directory updated.",
-    "无法打开目录选择器。": "Unable to open the folder picker.",
-    "浏览器无法读取完整路径；建议在桌面应用中选择项目。": "The browser cannot read the full path; choose the project in the desktop app.",
-    "请先填写任务描述。": "Enter a task description first.",
-    "请选择或填写项目目录。": "Choose or enter a project directory.",
-    "已选模型暂不可用。请等待模型同步，或在模型菜单中重新选择。": "The selected model is unavailable. Wait for model sync or choose a model from the menu.",
-    "提交任务": "Submit task",
-    "正在将任务发送到本地 Codex 服务": "Sending the task to the local Codex service",
-    "正在提交任务": "Submitting task",
-    "服务未返回有效的任务 ID。": "The service did not return a valid task ID.",
-    "等待 Codex 开始处理": "Waiting for Codex to start",
-    "无项目临时工作区": "Temporary projectless workspace",
-    "项目工作区": "Project workspace",
-    "任务已开始运行。": "Task started.",
-    "图片已添加。创建任务时会安全上传。": "Images added. They will be uploaded securely when the task is created.",
-    "附件已添加。创建任务时会安全上传。": "Files added. They will be uploaded securely when the task is created.",
-    "仅支持 PNG、JPEG 和 WebP 图片。": "Only PNG, JPEG, and WebP images are supported.",
-    "图片数量已达到上限。": "The image limit has been reached.",
-    "图片文件过大。": "The image file is too large.",
-    "正在上传任务图片": "Uploading task images",
-    "图片上传失败。": "Image upload failed.",
-    "附件上传失败。": "File upload failed.",
-    "不支持上传可执行文件、安装程序、快捷方式或磁盘镜像。": "Executables, installers, shortcuts, and disk images cannot be uploaded.",
-    "正在上传任务附件": "Uploading task files",
-    "# 可选附件：先 POST /external/uploads/files，再把返回的 file.id 放入 fileIds": "# Optional file: POST /external/uploads/files first, then put file.id into fileIds",
-    "# fileIds = @($upload.file.id)": "# fileIds = @($upload.file.id)",
-    "提交失败": "Submission failed",
-    "任务提交失败": "Task submission failed",
-    "任务提交失败。": "Task submission failed.",
-    "正在请求取消任务…": "Requesting task cancellation…",
-    "任务已取消": "Task cancelled",
-    "已停止后续执行": "Further execution stopped",
-    "已取消当前任务。": "Current task cancelled.",
-    "取消任务失败": "Failed to cancel task",
-    "取消任务失败。": "Failed to cancel task.",
-    "工具调用": "Tool call",
-    "事件": "Event",
-    "开始执行": "Execution started",
-    "正在分析任务与项目上下文": "Analyzing the task and project context",
-    "更新执行计划": "Execution plan updated",
-    "完成工具调用": "Tool call completed",
-    "执行工具调用": "Running tool call",
-    "任务完成": "Task complete",
-    "最终结果已生成": "Final result generated",
-    "任务已完成，最终结果已生成。": "Task completed and the final result is ready.",
-    "执行已由用户停止": "Execution stopped by the user",
-    "任务执行失败": "Task execution failed",
-    "事件流已连接": "Event stream connected",
-    "事件流重连中": "Reconnecting event stream",
-    "服务未就绪": "Service not ready",
-    "本地服务离线": "Local service offline",
-    "本地服务不可用。": "Local service unavailable.",
-    "当前任务仍在运行；请先取消或等待任务完成。": "A task is still running. Cancel it or wait for it to finish.",
-    "结果已复制到剪贴板。": "Result copied to the clipboard.",
-    "复制失败，请手动选择结果。": "Copy failed. Select the result manually.",
-    "复制失败，请手动复制。": "Copy failed. Copy it manually.",
-    "检查并修复这个项目": "Inspect and fix this project",
-    "正在读取 Host 状态": "Loading Host status",
-    "状态不可用": "Status unavailable",
-    "无法读取 Host 状态。": "Unable to read Host status.",
-    "再次点击关闭": "Click again to disable",
-    "再次点击关闭 Host；正在运行的外部 API 任务会被取消。": "Click Disable Host again; running external API tasks will be cancelled.",
-    "Host 已开启，现有 API Key 可以继续调用。": "Host enabled. Existing API keys can continue calling it.",
-    "Host 状态修改失败。": "Failed to change Host status.",
-    "尚未创建访问密钥": "No access keys created",
-    "创建第一枚与模型配置绑定的 Gateway API Key": "Create your first Gateway API key bound to a model configuration",
-    "未命名密钥": "Unnamed key",
-    "重置后尚无调用": "No calls since reset",
-    "有效": "Active",
-    "查看完整密钥": "Reveal full key",
-    "隐藏完整密钥": "Hide full key",
-    "旧密钥无法查看，请删除后重新生成": "This legacy key cannot be revealed. Delete it and generate a new one.",
-    "删除": "Delete",
-    "确认删除": "Confirm delete",
-    "读取失败": "Load failed",
-    "服务端未返回新密钥。": "The service did not return a new key.",
-    "API Key 已生成并安全保存，可随时点击眼睛查看。": "API key generated and securely saved. Use the eye button to reveal it at any time.",
-    "生成失败。": "Generation failed.",
-    "API Key 已永久删除。": "API key permanently deleted.",
-    "删除失败。": "Deletion failed.",
-    "无法查看此密钥。": "Unable to reveal this key.",
-    "完全访问允许修改项目外文件，请确认任务来源可信。": "Full access can modify files outside the project. Confirm that the task source is trusted.",
-    "API Key 已复制到剪贴板。": "API key copied to the clipboard.",
-    "调用示例已复制。": "API example copied.",
-    "网络不可用": "Network unavailable"
-  });
-  const EN_PATTERNS = Object.freeze([
-    [/^请求失败（HTTP (\d+)）$/, (_, status) => `Request failed (HTTP ${status})`],
-    [/^(\d+) 分钟前$/, (_, value) => `${value} min ago`],
-    [/^(\d+) 小时前$/, (_, value) => `${value} hr ago`],
-    [/^(\d+) 天前$/, (_, value) => `${value} days ago`],
-    [/^累计自 (.+)$/, (_, value) => `Accumulating since ${value}`],
-    [/^(\d+) 个累计任务$/, (_, value) => `${value} cumulative tasks`],
-    [/^(\d+) 个任务含 Token 数据$/, (_, value) => `${value} tasks include token data`],
-    [/^(\d+) 个运行中$/, (_, value) => `${value} running`],
-    [/^(\d+) 条日志$/, (_, value) => `${value} logs`],
-    [/^(\d+) 个已完成$/, (_, value) => `${value} completed`],
-    [/^步骤 (\d+)$/, (_, value) => `Step ${value}`],
-    [/^打开任务：(.+)$/, (_, value) => `Open task: ${value}`],
-    [/^已选择：(.+)$/, (_, value) => `Selected: ${value}`],
-    [/^任务 (.+) 已创建 · 无项目临时工作区$/, (_, value) => `Task ${value} created · Temporary projectless workspace`],
-    [/^任务 (.+) 已创建 · 项目工作区$/, (_, value) => `Task ${value} created · Project workspace`],
-    [/^(\d+) 个有效 · (\d+) 个已创建$/, (_, active, total) => `${active} active · ${total} created`],
-    [/^(\d+) 个密钥$/, (_, value) => `${value} keys`],
-    [/^版本 (.+)$/, (_, value) => `Version ${value}`],
-    [/^版本 (.+) · (.+)$/, (_, version, arch) => `Version ${version} · ${arch}`],
-    [/^检测于 (.+)$/, (_, value) => `Checked ${value}`],
-    [/^(.+) · (\d+) 次累计调用$/, (_, key, tasks) => `${key} · ${tasks} cumulative calls`],
-    [/^(.+) · Token 统计中$/, (_, source) => `${source} · Calculating tokens`],
-    [/^(.+) · (.+) · 无项目$/, (_, key, model) => `${key} · ${model} · No project`],
-    [/^(.+) · (.+) · 项目$/, (_, key, model) => `${key} · ${model} · Project`],
-    [/^(\d+) 次累计调用 · (.+) Token$/, (_, tasks, tokens) => `${tasks} cumulative calls · ${tokens} tokens`],
-    [/^Token 限额 (.+) \/ (.+) · 销毁于 (.+)$/, (_, used, limit, value) => `Token limit ${used} / ${limit} · Deletes ${value}`],
-    [/^Token 限额 (.+) \/ (.+)$/, (_, used, limit) => `Token limit ${used} / ${limit}`],
-    [/^销毁于 (.+)$/, (_, value) => `Deletes ${value}`],
-    [/^当前用量：(.+) \/ (.+) Token$/, (_, used, limit) => `Current usage: ${used} / ${limit} tokens`],
-    [/^当前用量：(.+) Token · 未设置上限$/, (_, used) => `Current usage: ${used} tokens · Unlimited`],
-    [/^当前设置：销毁于 (.+)$/, (_, value) => `Current setting: Deletes ${value}`],
-    [/^Host 已关闭；取消 (\d+) 个外部任务，断开 (\d+) 个连接。$/, (_, tasks, connections) => `Host disabled; cancelled ${tasks} external tasks and disconnected ${connections} clients.`],
-    [/^移除图片：(.+)$/, (_, name) => `Remove image: ${name}`],
-    [/^移除附件：(.+)$/, (_, name) => `Remove file: ${name}`],
-    [/^图片文件过大。每张最大 (.+)。$/, (_, size) => `The image is too large. Maximum per image: ${size}.`],
-    [/^附件文件过大。每个文件最大 (.+)。$/, (_, size) => `The file is too large. Maximum per file: ${size}.`],
-    [/^附件总大小不能超过 (.+)。$/, (_, size) => `Combined file size cannot exceed ${size}.`],
-    [/^附件数量已达到上限。每个任务最多 (\d+) 个。$/, (_, count) => `The file limit has been reached. Maximum ${count} per task.`],
-    [/^图片数量已达到上限。每个任务最多 (\d+) 张。$/, (_, count) => `The image limit has been reached. Maximum ${count} per task.`],
-    [/^正在上传任务图片 (\d+) \/ (\d+) · (.+)$/, (_, current, total, name) => `Uploading task image ${current} / ${total} · ${name}`],
-    [/^正在上传任务附件 (\d+) \/ (\d+) · (.+)$/, (_, current, total, name) => `Uploading task file ${current} / ${total} · ${name}`],
-    [/^(.+) · Host 已关闭$/, (_, address) => `${address} · Host disabled`],
-    [/^(等待执行|准备中|正在启动|运行中|正在取消|已取消|已完成|执行失败|发生错误) · (.+)$/, (_, status, suffix) => `${EN_TEXT[status] || status} · ${suffix}`],
-    [/^工具调用 · (.+)$/, (_, tool) => `Tool call · ${tool}`]
-  ]);
   const LOCALIZABLE_ATTRIBUTES = Object.freeze(["aria-label", "title", "placeholder"]);
   const localizedTextNodes = new WeakMap();
   const localizedAttributes = new WeakMap();
@@ -861,29 +74,24 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
   const desktopWorkspace = document.documentElement.classList.contains("desktop-app");
-  const sharingAvailable = desktopWorkspace && typeof window.codexDesktop?.getLanSharing === "function";
-  const tailscaleSharingAvailable = sharingAvailable && typeof window.codexDesktop.getTailscaleSharing === "function"
-    && typeof window.codexDesktop.startTailscaleSharing === "function";
+  const sharingAvailable = desktopWorkspace && typeof window.codexDesktop?.getApiSharing === "function";
+  const tailscaleSharingAvailable = sharingAvailable && typeof window.codexDesktop.startTailscaleSharing === "function";
 
   const elements = {
     sidebar: $("#sidebar"),
     sidebarOpen: $("#sidebarOpen"),
     sidebarClose: $("#sidebarClose"),
     sidebarScrim: $("#sidebarScrim"),
-    newTaskButton: $("#newTaskButton"),
     refreshHistory: $("#refreshHistory"),
     historyList: $("#historyList"),
     connectionChip: $("#connectionChip"),
     connectionText: $("#connectionText"),
     languageSwitch: $("#languageSwitch"),
     languageSelect: $("#languageSelect"),
-    sidebarConnectionDot: $("#sidebarConnectionDot"),
-    apiAddress: $("#apiAddress"),
     platformAccountButton: $("#platformAccountButton"),
     platformAccountAvatar: $("#platformAccountAvatar"),
     platformAccountName: $("#platformAccountName"),
     platformAccountEmail: $("#platformAccountEmail"),
-    platformAccountDot: $("#platformAccountDot"),
     platformAccountDialog: $("#platformAccountDialog"),
     closePlatformAccountDialog: $("#closePlatformAccountDialog"),
     platformSignedOutView: $("#platformSignedOutView"),
@@ -958,15 +166,6 @@
     desktopPortInput: $("#desktopPortInput"),
     desktopPortHint: $("#desktopPortHint"),
     saveDesktopPort: $("#saveDesktopPort"),
-    onlineHostPreference: $("#onlineHostPreference"),
-    tailscaleFunnelStatus: $("#tailscaleFunnelStatus"),
-    tailscaleFunnelIndicator: $("#tailscaleFunnelIndicator"),
-    refreshTailscaleFunnel: $("#refreshTailscaleFunnel"),
-    toggleTailscaleFunnel: $("#toggleTailscaleFunnel"),
-    tailscaleFunnelUrlRow: $("#tailscaleFunnelUrlRow"),
-    tailscaleFunnelBaseUrl: $("#tailscaleFunnelBaseUrl"),
-    copyTailscaleBaseUrl: $("#copyTailscaleBaseUrl"),
-    openTailscaleDownload: $("#openTailscaleDownload"),
     themeDarkButton: $("#themeDarkButton"),
     themeLightButton: $("#themeLightButton"),
     desktopAppVersion: $("#desktopAppVersion"),
@@ -1030,12 +229,10 @@
     autoScroll: $("#autoScroll"),
     clearLog: $("#clearLog"),
     logCount: $("#logCount"),
-    resultPanel: $("#resultPanel"),
     resultContent: $("#resultContent"),
     copyResult: $("#copyResult"),
     toastRegion: $("#toastRegion"),
     apiGatewayPanel: $("#apiGatewayPanel"),
-    apiDocsButton: $("#apiDocsButton"),
     restEndpoint: $("#restEndpoint"),
     externalTaskEndpoint: $("#externalTaskEndpoint"),
     openAiHostEndpoint: $("#openAiHostEndpoint"),
@@ -1106,7 +303,7 @@
   };
 
   const state = {
-    language: "zh",
+    language: "en",
     theme: "dark",
     config: { ...DEFAULT_CONFIG },
     savedModelPreference: false,
@@ -1164,10 +361,6 @@
     releaseUrl: null,
     desktopUpdate: null,
     desktopUpdateUnsubscribe: null,
-    tailscaleFunnel: null,
-    tailscaleFunnelPending: false,
-    tailscaleFunnelConfirmTimer: null,
-    tailscaleHelpUrl: "https://tailscale.com/download/windows",
     openAiHostMode: null,
     onlineHostCheck: null,
     onlineHostCheckPending: false,
@@ -1177,54 +370,12 @@
   };
 
   function activeLocale() {
-    return I18N?.locale(state.language) || (state.language === "zh" ? "zh-CN" : "en-US");
-  }
-
-  function translateToEnglish(value) {
-    const source = String(value ?? "");
-    const match = source.match(/^(\s*)([\s\S]*?)(\s*)$/);
-    if (!match || !match[2]) return source;
-    const [, leading, content, trailing] = match;
-    let translated = EN_TEXT[content];
-    if (!translated) {
-      for (const [pattern, replacement] of EN_PATTERNS) {
-        if (!pattern.test(content)) continue;
-        translated = content.replace(pattern, replacement);
-        break;
-      }
-    }
-    if (!translated) {
-      const embedded = content
-        .replaceAll("检查并修复这个项目", "Inspect and fix this project")
-        .replaceAll(
-          "# 可选附件：先 POST /external/uploads/files，再把返回的 file.id 放入 fileIds",
-          "# Optional file: POST /external/uploads/files first, then put file.id into fileIds",
-        );
-      if (embedded !== content) translated = embedded;
-    }
-    return translated ? `${leading}${translated}${trailing}` : source;
+    return state.language === "zh" ? "zh-CN" : "en-US";
   }
 
   function translateLocalized(value) {
     const source = String(value ?? "");
-    if (state.language === "zh") return source;
-    const messageSource = source.trim();
-    const workspaceText = I18N?.translateWorkspace?.(messageSource, state.language);
-    if (workspaceText) return source.replace(messageSource, () => workspaceText);
-    const english = translateToEnglish(source);
-    if (state.language === "en" || !I18N) return english;
-    const sourceMatch = source.match(/^(\s*)([\s\S]*?)(\s*)$/);
-    const englishMatch = english.match(/^(\s*)([\s\S]*?)(\s*)$/);
-    if (!sourceMatch || !englishMatch || !sourceMatch[2]) return english;
-    if (MODEL_OPTIONS.includes(englishMatch[2])) return `${sourceMatch[1]}${englishMatch[2]}${sourceMatch[3]}`;
-    const message = englishMatch[2];
-    const translated = UPDATE_UI_TRANSLATIONS[state.language]?.[message]
-      ?? CRITICAL_UI_TRANSLATIONS[state.language]?.[message]
-      ?? (I18N.hasTranslation?.(state.language, message)
-        ? I18N.translate(sourceMatch[2], state.language, message)
-        : I18N.translateDynamic?.(message, state.language))
-      ?? I18N.translate(sourceMatch[2], state.language, message);
-    return `${sourceMatch[1]}${translated}${sourceMatch[3]}`;
+    return state.language === "zh" ? source : translateToEnglish(source);
   }
 
   function shouldSkipLocalization(node) {
@@ -1279,7 +430,9 @@
   }
 
   function updateLanguageControl() {
-    const label = state.language === "zh" ? "选择语言" : (I18N?.translate("选择语言", state.language, "Choose language") || "Choose language");
+    const label = state.language === "zh" ? "选择语言" : "Choose language";
+    $("#termsLanguage").value = state.language;
+    $("#termsLanguage").setAttribute("aria-label", label);
     elements.languageSelect.value = state.language;
     elements.languageSelect.setAttribute("aria-label", label);
     elements.languageSwitch.setAttribute("title", label);
@@ -1294,7 +447,6 @@
     if (elements.apiKeyAdvancedDialog.open) renderApiKeyAdvancedSettings();
     renderCodexReadiness(state.codexReadiness);
     renderPlatformAccount();
-    renderTailscaleFunnel();
     renderTimeline();
     renderAllLogs();
     setResult(state.result);
@@ -1305,16 +457,24 @@
   }
 
   function setLanguage(language, { persist = true, refresh = true } = {}) {
-    state.language = I18N?.normalize(language) || I18N?.normalize(navigator.language) || "en";
+    state.language = normalizeLanguage(language);
     document.documentElement.lang = activeLocale();
-    if (persist) setStoredValue(LANGUAGE_STORAGE_KEY, state.language);
+    if (persist) {
+      setStoredValue(LANGUAGE_STORAGE_KEY, state.language);
+      window.codexDesktop?.setInterfaceLanguage?.(state.language).catch(() => {
+        showToast("无法保存桌面语言设置。", "warning");
+      });
+    }
     if (refresh) refreshLocalizedViews();
     else localizeSubtree(document.body);
     updateLanguageControl();
   }
 
-  function initializeLocalization() {
-    setLanguage(getStoredValue(LANGUAGE_STORAGE_KEY), { persist: false, refresh: false });
+  function initializeLocalization(desktopLanguage) {
+    const language = normalizeLanguage(desktopLanguage ?? getStoredValue(LANGUAGE_STORAGE_KEY));
+    // Migrate an existing Chinese choice from the previous port-specific storage.
+    setLanguage(language, { persist: !desktopLanguage && language === "zh", refresh: false });
+    if (desktopLanguage) setStoredValue(LANGUAGE_STORAGE_KEY, language);
     localizationObserver = new MutationObserver((mutations) => {
       mutations.forEach((mutation) => {
         if (mutation.type === "characterData") localizeTextNode(mutation.target);
@@ -1329,31 +489,6 @@
       attributes: true,
       attributeFilter: LOCALIZABLE_ATTRIBUTES,
     });
-  }
-
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#039;");
-  }
-
-  function escapeAttribute(value) {
-    return escapeHtml(value).replaceAll("`", "&#096;");
-  }
-
-  function asArray(value) {
-    if (Array.isArray(value)) return value;
-    if (value == null) return [];
-    return [value];
-  }
-
-  function unwrapPayload(payload) {
-    if (!payload || typeof payload !== "object") return payload;
-    if (payload.data !== undefined && Object.keys(payload).length <= 4) return payload.data;
-    return payload;
   }
 
   function extractList(payload, keys) {
@@ -1671,6 +806,7 @@
     const indicator = document.createElement("span");
     indicator.className = "toast-indicator";
     toast.append(indicator, text, close);
+    if (desktopWorkspace) elements.toastRegion.querySelectorAll(".toast.success, .toast.info").forEach((item) => item.remove());
     elements.toastRegion.append(toast);
 
     let timeoutId = null;
@@ -1697,7 +833,6 @@
     const normalized = status === "online" ? "online" : status === "offline" ? "offline" : "checking";
     elements.connectionChip.className = `connection-chip ${normalized}`;
     elements.connectionText.textContent = label || (normalized === "online" ? "本地服务在线" : normalized === "offline" ? "服务离线" : "正在连接");
-    if (elements.sidebarConnectionDot) elements.sidebarConnectionDot.className = `connection-dot ${normalized}`;
     state.connectionOkay = normalized === "online";
   }
 
@@ -1909,19 +1044,9 @@
     return Boolean(task && ACTIVE_STATUSES.has(normalizeStatus(task.status)));
   }
 
-  function firstDefined(...values) {
-    return values.find((value) => value !== undefined && value !== null && value !== "");
-  }
-
   function localizeEventMessage(value) {
     const message = String(value ?? "");
     return EVENT_MESSAGE_LABELS[message] || message;
-  }
-
-  function usageNumber(...values) {
-    const value = firstDefined(...values);
-    const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? Math.round(number) : 0;
   }
 
   function normalizeUsage(raw, resultValue) {
@@ -2038,66 +1163,6 @@
   function percentage(value, total) {
     if (!total) return 0;
     return Math.max(0, Math.min(100, Math.round((Number(value) / Number(total)) * 100)));
-  }
-
-  function emptyUsageSummary() {
-    return {
-      resetAt: null,
-      updatedAt: null,
-      tasks: 0,
-      active: 0,
-      finished: 0,
-      succeeded: 0,
-      reported: 0,
-      input: 0,
-      cached: 0,
-      output: 0,
-      reasoning: 0,
-      total: 0,
-      models: new Map(),
-      credentials: new Map(),
-    };
-  }
-
-  function normalizedUsageAggregate(record = {}) {
-    return {
-      tasks: usageNumber(record.tasks),
-      input: usageNumber(record.inputTokens, record.input_tokens),
-      cached: usageNumber(record.cachedInputTokens, record.cached_input_tokens),
-      output: usageNumber(record.outputTokens, record.output_tokens),
-      reasoning: usageNumber(record.reasoningOutputTokens, record.reasoning_output_tokens),
-      total: usageNumber(record.totalTokens, record.total_tokens),
-    };
-  }
-
-  function normalizeUsageSnapshot(payload) {
-    const source = unwrapPayload(payload);
-    if (!source || typeof source !== "object") return emptyUsageSummary();
-    const models = new Map(asArray(source.models).map((record) => {
-      const model = String(record?.model || record?.modelLabel || "Unknown");
-      const aggregate = normalizedUsageAggregate(record);
-      return [model, { model, ...aggregate, tokens: aggregate.total }];
-    }));
-    const credentials = new Map(asArray(source.credentials).map((record) => [
-      String(record?.credentialId || ""),
-      normalizedUsageAggregate(record),
-    ]).filter(([credentialId]) => credentialId));
-    return {
-      resetAt: source.resetAt || source.reset_at || null,
-      updatedAt: source.updatedAt || source.updated_at || null,
-      tasks: usageNumber(source.taskCount, source.task_count),
-      active: usageNumber(source.activeCount, source.active_count),
-      finished: usageNumber(source.finishedCount, source.finished_count),
-      succeeded: usageNumber(source.completedCount, source.completed_count),
-      reported: usageNumber(source.tasksWithUsage, source.tasks_with_usage),
-      input: usageNumber(source.inputTokens, source.input_tokens),
-      cached: usageNumber(source.cachedInputTokens, source.cached_input_tokens),
-      output: usageNumber(source.outputTokens, source.output_tokens),
-      reasoning: usageNumber(source.reasoningOutputTokens, source.reasoning_output_tokens),
-      total: usageNumber(source.totalTokens, source.total_tokens),
-      models,
-      credentials,
-    };
   }
 
   function gatewayKeyById(id) {
@@ -2393,11 +1458,11 @@
       button.setAttribute("aria-label", `打开任务：${taskTitle(task)}`);
       const status = normalizeStatus(task.status);
       const source = task.credentialId
-        ? (gatewayKeyById(task.credentialId)?.name || "外部 API")
-        : "API 测试台";
+        ? (gatewayKeyById(task.credentialId)?.name || translateLocalized("外部 API"))
+        : translateLocalized("API 测试台");
       button.innerHTML = `
         <span class="history-status ${escapeAttribute(status)}" aria-hidden="true"></span>
-        <span class="history-content"><strong>${escapeHtml(taskTitle(task))}</strong><small>${escapeHtml(source)} · ${escapeHtml(taskTokenLabel(task))}</small></span>
+        <span class="history-content"><strong data-i18n-ignore>${escapeHtml(taskTitle(task))}</strong><small>${escapeHtml(source)} · ${escapeHtml(taskTokenLabel(task))}</small></span>
         <span class="history-time">${escapeHtml(formatRelativeTime(task.createdAt || task.startedAt))}</span>`;
       button.addEventListener("click", () => loadTask(task.id));
       elements.historyList.append(button);
@@ -2541,126 +1606,6 @@
     }
     elements.stepsMetric.textContent = String(state.steps.length);
     elements.stepsCaption.textContent = state.steps.length ? `${state.steps.filter((item) => ["completed", "success", "succeeded"].includes(item.status)).length} 个已完成` : "尚未开始";
-  }
-
-  function inlineMarkdown(text) {
-    let escaped = escapeHtml(text);
-    const codeSlots = [];
-    escaped = escaped.replace(/`([^`\n]+)`/g, (_, code) => {
-      const token = `@@INLINECODE${codeSlots.length}@@`;
-      codeSlots.push(`<code>${code}</code>`);
-      return token;
-    });
-    escaped = escaped
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/__([^_]+)__/g, "<strong>$1</strong>")
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
-      .replace(/(^|[^_])_([^_\n]+)_/g, "$1<em>$2</em>");
-    codeSlots.forEach((html, index) => {
-      escaped = escaped.replace(`@@INLINECODE${index}@@`, html);
-    });
-    return escaped;
-  }
-
-  function markdownToHtml(markdown) {
-    const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
-    const html = [];
-    let inCode = false;
-    let codeLanguage = "";
-    let codeLines = [];
-    let listType = null;
-    let paragraph = [];
-
-    const flushParagraph = () => {
-      if (!paragraph.length) return;
-      html.push(`<p>${inlineMarkdown(paragraph.join(" "))}</p>`);
-      paragraph = [];
-    };
-    const closeList = () => {
-      if (!listType) return;
-      html.push(`</${listType}>`);
-      listType = null;
-    };
-    const openList = (type) => {
-      if (listType === type) return;
-      closeList();
-      flushParagraph();
-      listType = type;
-      html.push(`<${type}>`);
-    };
-    const flushCode = () => {
-      html.push(`<pre${codeLanguage ? ` data-language="${escapeAttribute(codeLanguage)}"` : ""}><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
-      codeLines = [];
-      codeLanguage = "";
-    };
-
-    lines.forEach((line) => {
-      const fence = line.match(/^\s*```\s*([^\s`]*)/);
-      if (fence) {
-        if (inCode) {
-          inCode = false;
-          flushCode();
-        } else {
-          flushParagraph();
-          closeList();
-          inCode = true;
-          codeLanguage = fence[1] || "";
-        }
-        return;
-      }
-      if (inCode) {
-        codeLines.push(line);
-        return;
-      }
-      if (!line.trim()) {
-        flushParagraph();
-        closeList();
-        return;
-      }
-      const heading = line.match(/^(#{1,3})\s+(.+)$/);
-      if (heading) {
-        flushParagraph();
-        closeList();
-        const level = heading[1].length;
-        html.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
-        return;
-      }
-      if (/^\s*(---+|___+|\*\*\*+)\s*$/.test(line)) {
-        flushParagraph();
-        closeList();
-        html.push("<hr>");
-        return;
-      }
-      const quote = line.match(/^>\s?(.*)$/);
-      if (quote) {
-        flushParagraph();
-        closeList();
-        html.push(`<blockquote>${inlineMarkdown(quote[1])}</blockquote>`);
-        return;
-      }
-      const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
-      if (unordered) {
-        openList("ul");
-        let item = unordered[1];
-        item = item.replace(/^\[x\]\s*/i, '<span class="md-check">✓</span> ').replace(/^\[ \]\s*/, "○ ");
-        html.push(`<li>${inlineMarkdown(item).replaceAll("&lt;span class=&quot;md-check&quot;&gt;✓&lt;/span&gt;", '<span class="md-check">✓</span>')}</li>`);
-        return;
-      }
-      const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
-      if (ordered) {
-        openList("ol");
-        html.push(`<li>${inlineMarkdown(ordered[1])}</li>`);
-        return;
-      }
-      if (listType) closeList();
-      paragraph.push(line.trim());
-    });
-
-    if (inCode) flushCode();
-    flushParagraph();
-    closeList();
-    return html.join("\n");
   }
 
   function setResult(markdown, append = false) {
@@ -3810,30 +2755,32 @@
   }
 
   const desktopPages = {
-    home: ["网关总览", "本机服务与外部应用的调用概况。"],
+    home: ["首页", "本机服务与外部应用的调用概况。"],
+    quick: ["快速接入", "将应用连接到选定的 AI 模型。"],
     connections: ["模型连接", "连接服务商，选择此账号可用的模型。"],
-    keys: ["Gateway Key", "每枚 Key 绑定一个服务商和模型。"],
+    keys: ["调用密钥", "每枚 Key 绑定一个服务商和模型。"],
     share: ["共享 API", "按调用设备的位置选择共享范围。"],
-    usage: ["调用与用量", "查看外部调用和全部任务的累计用量。"],
-    bench: ["任务测试台", "使用本地会话运行任务。"],
+    usage: ["用量统计", "查看外部调用和全部任务的累计用量。"],
+    bench: ["任务调试", "使用本地会话运行任务。"],
   };
   let keyTestRequest = null;
-  const sharingSetup = {
-    mode: null,
-    lan: null,
-    tailscale: null,
-    statusRequest: 0,
-    modeError: null,
-    editing: false,
-    operation: null,
-    error: null,
-    keyId: "",
-    creatingKey: false,
-    copyingKey: false,
-  };
+  const { sharingSetup, sharingFailure, sharingApiAddress, renderSharingSetup, refreshDesktopSharing, initializeSharingSetup } =
+    createSharingUI({
+      state, elements, $, sharingAvailable, tailscaleSharingAvailable, platformOnlineVerified,
+      usableGatewayKey, gatewayKeyById, apiFetch, copyPlainText, showToast, navigateDesktop,
+      renderPlatformAccount, toggleGatewayHost, setPlatformOnline, closePlatformAccountDialog,
+      logoutPlatformAccount, refreshPlatformAccount,
+    });
+
+  const quickConnect = desktopWorkspace && createQuickConnect({
+    $, state, navigateDesktop, providerConnected, usableGatewayKey, openProviderKeys, issueKey, openKeyTest,
+    setClaudeEditor, getStoredValue, setStoredValue, sharingSetup, sharingApiAddress, refreshDesktopSharing,
+    apiFetch, copyPlainText, loadApiKeys, toggleGatewayHost, loadGatewayHost, showToast,
+  });
 
   function navigateDesktop(view, { focus = true } = {}) {
     if (!desktopWorkspace || !desktopPages[view]) return;
+    elements.toastRegion.querySelectorAll(".toast.success, .toast.info").forEach((item) => item.remove());
     for (const section of $$("[data-desk-page]")) section.hidden = section.dataset.deskPage !== view;
     for (const button of $$(".desk-nav button")) {
       if (button.dataset.deskView === view) button.setAttribute("aria-current", "page");
@@ -3847,7 +2794,9 @@
     closeSidebar();
     window.scrollTo({ top: 0, behavior: "instant" });
     if (focus) heading.focus({ preventScroll: true });
+    quickConnect.onNavigate(view);
     if (view === "share") {
+      sharingSetup.activeMode = null;
       renderSharingSetup();
       void refreshDesktopSharing({ checkTailscale: true });
     }
@@ -3855,408 +2804,6 @@
 
   function usableGatewayKey(key) {
     return key.active !== false && !key.expired && !key.limitReached && !key.revokedAt;
-  }
-
-  function activeSharingMode() {
-    if (sharingSetup.lan?.active) return "lan";
-    if (sharingSetup.tailscale?.active) return "tailscale";
-    if ((state.platformAccount.sharingRequested ?? state.platformAccount.host?.desiredOnline) || platformOnlineVerified()) return "public";
-    return "local";
-  }
-
-  function sharingMode() {
-    return sharingSetup.mode || activeSharingMode();
-  }
-
-  function sharingApiAddress() {
-    if (state.platformAccountPending || !state.gatewayStatusLoaded || !state.gatewayEnabled) return "";
-    if (sharingMode() === "local") return `${location.origin}/v1`;
-    if (sharingMode() === "lan") return sharingSetup.lan?.baseUrl || "";
-    if (sharingMode() === "tailscale") return sharingSetup.tailscale?.baseUrl || "";
-    if (sharingSetup.editing || !platformOnlineVerified()) return "";
-    return state.platformAccount.verification.baseUrl || state.platformAccount.host?.openAiBaseUrl || "";
-  }
-
-  function sharingFailure(error, fallback = "操作失败，请重新检测后重试。") {
-    const messages = {
-      PLATFORM_ADDRESS_INVALID: "请输入平台的 HTTPS 首页地址。",
-      PLATFORM_CERTIFICATE_INVALID: "此电脑不信任 HTTPS 证书。请联系管理员检查证书。",
-      PLATFORM_NOT_COMPATIBLE: "该地址未返回兼容的 Agent Gateway 平台配置。",
-      PLATFORM_HTTP_404: "该地址未返回兼容的 Agent Gateway 平台配置。",
-      PLATFORM_UNREACHABLE: "无法访问平台。请检查地址、公司网络或 VPN。",
-      PLATFORM_LOGIN_REQUIRED: "请先登录平台。",
-      PLATFORM_API_ADDRESS_INVALID: "平台未返回有效的 HTTPS API 地址。请联系管理员检查配置。",
-      RELAY_NOT_READY: "请让管理员启用平台 Relay，并配置 WSS 地址。",
-      RELAY_NOT_CONFIGURED: "请让管理员启用平台 Relay，并配置 WSS 地址。",
-      RELAY_UNREACHABLE: "转发连接失败。请检查 Relay 地址、HTTPS 证书和网络。",
-      RELAY_PRESENCE_TIMEOUT: "转发已连接，但平台尚未确认设备在线。请重试。",
-      INVALID_DEVICE_CREDENTIAL: "设备凭据已失效。重新启用共享可重新配对。",
-      DEVICE_CREDENTIAL_REQUIRED: "设备凭据已失效。重新启用共享可重新配对。",
-      LOCAL_GATEWAY_DISABLED: "请先开启本机 Host。",
-      LAN_ADAPTER_UNAVAILABLE: "没有可用的局域网地址。请连接 Wi-Fi 或有线网络后重试。",
-      LAN_ADDRESS_CHANGED: "局域网地址已改变。请重新启用共享。",
-      LAN_START_FAILED: "无法监听局域网地址。请选择其他网络适配器后重试。",
-      EADDRNOTAVAIL: "局域网地址已改变。请重新启用共享。",
-      TAILSCALE_NOT_INSTALLED: "请先安装 Windows 版 Tailscale。",
-      TAILSCALE_NOT_CONNECTED: "请在 Tailscale 客户端登录并连接私有网络。",
-      TAILSCALE_HTTPS_REQUIRED: "请在 Tailscale 管理台启用 MagicDNS 和 HTTPS 证书。",
-      TAILSCALE_SERVE_CONFLICT: "Tailscale 端口 8443 已被占用。请先在 Tailscale 中检查此端口。",
-      TAILSCALE_SERVE_NOT_READY: "私有 HTTPS 地址未就绪。请检查 Tailscale 后重试。",
-      TAILSCALE_SERVE_STOPPED: "Tailscale 共享已断开。请检查连接后重新开启。",
-      TAILSCALE_SHARE_UNAVAILABLE: "无法检测 Tailscale。请确认客户端正在运行。",
-      SHARING_STOP_FAILED: "无法停止当前共享。请检查现有公网 Host 设置。",
-      ONLINE_HOST_PUBLIC_DNS_FAILED: "公网 DNS 未能解析 API 域名。请检查域名记录。",
-      ONLINE_HOST_AUTH_BYPASSED: "API 地址未要求 Gateway Key，已停止共享。",
-      ONLINE_HOST_UNREACHABLE: "无法访问共享 API 地址。请检查网络和 HTTPS 证书。",
-      OPENAI_ROUTE_UNREACHABLE: "无法访问共享 API 地址。请检查网络和 HTTPS 证书。",
-    };
-    return messages[error?.code] || fallback;
-  }
-
-  function renderSharingSetup() {
-    if (!sharingAvailable) return;
-    const account = state.platformAccount || {};
-    const scope = $("#deskShareScope input:checked").value;
-    const activeScope = account.platformScope || "official";
-    const signedIn = !sharingSetup.editing && account.signedIn === true;
-    const busy = state.platformAccountPending;
-    const verified = platformOnlineVerified(account);
-    const localDisabled = state.gatewayStatusLoaded && !state.gatewayEnabled;
-    const mode = sharingMode();
-    const activeMode = activeSharingMode();
-    const lan = sharingSetup.lan;
-    const tailscale = sharingSetup.tailscale;
-    const modeStatus = $("#deskShareModeStatus");
-    const relayOnline = verified && !localDisabled;
-    modeStatus.textContent = lan?.active && !localDisabled ? "局域网共享已开启"
-      : tailscale?.active && !localDisabled ? "Tailscale 共享已开启"
-      : relayOnline ? (activeScope === "lan" ? "内网中继已开启" : "公网共享已开启")
-      : activeMode !== "local" ? "共享待验证" : "仅本机";
-    modeStatus.dataset.tone = ((lan?.active || tailscale?.active) && !localDisabled) || relayOnline ? "ready" : "neutral";
-    $(`#deskShareMode input[value="${mode}"]`).checked = true;
-    $("#deskShareMode").disabled = busy;
-    $("#deskShareRelaySetup").hidden = mode !== "public";
-    $("#deskShareStop").hidden = activeMode === "local";
-    $("#deskShareStop").disabled = busy;
-    $("#deskShareStop").textContent = sharingSetup.operation === "stopping" ? "正在处理共享…" : "停止共享";
-    const adapters = lan?.adapters || [];
-    const adapterSelect = $("#deskShareAdapter");
-    const adapterLabel = (adapter) => `${adapter.name} · ${adapter.address}`;
-    if (adapterSelect.options.length !== adapters.length || adapters.some((adapter, index) => {
-      const option = adapterSelect.options[index];
-      return option?.value !== adapter.address || option.text !== adapterLabel(adapter);
-    })) {
-      const choice = adapterSelect.value || lan?.address;
-      adapterSelect.replaceChildren(...adapters.map((adapter) => new Option(adapterLabel(adapter), adapter.address)));
-      adapterSelect.value = adapters.some((adapter) => adapter.address === choice) ? choice : (adapters[0]?.address || "");
-    }
-    $("#deskShareAdapterRow").hidden = mode !== "lan" || adapters.length < 2;
-    adapterSelect.disabled = busy || mode !== "lan";
-    const startLan = $("#deskShareStartLan");
-    const unchangedLan = lan?.active && lan.address === adapterSelect.value;
-    startLan.hidden = (mode !== "lan" && !(mode === "local" && localDisabled)) || (unchangedLan && !localDisabled);
-    startLan.disabled = busy || !state.gatewayStatusLoaded || (!adapters.length && !localDisabled);
-    startLan.textContent = sharingSetup.operation === "lan" ? "正在处理共享…"
-      : localDisabled ? "开启本机 Host" : lan?.active ? "切换网络适配器" : "启用局域网共享";
-    const startTailscale = $("#deskShareStartTailscale");
-    startTailscale.hidden = mode !== "tailscale" || (tailscale?.active && !localDisabled);
-    startTailscale.disabled = busy || !state.gatewayStatusLoaded;
-    startTailscale.textContent = sharingSetup.operation === "tailscale" ? "正在处理共享…"
-      : localDisabled ? "开启本机 Host" : "启用 Tailscale 共享";
-    $("#deskShareModeHint").textContent = mode === "local" ? "只有这台电脑可以调用本机 API。"
-      : mode === "lan" ? (adapters.length || !lan ? "同一 Wi-Fi 或局域网内可以通过 HTTP 调用。请使用可信网络。" : "连接 Wi-Fi 或有线网络后再开启共享。")
-      : mode === "tailscale" ? "获准访问此设备的 Tailscale 用户可通过 HTTPS 调用。"
-      : "通过平台 Relay 共享。自建服务器可在高级设置中填写。";
-    const modeError = sharingSetup.modeError || (mode === "lan" ? lan?.error : mode === "tailscale" ? tailscale?.error : null);
-    $("#deskShareModeError").hidden = !modeError;
-    $("#deskShareModeError").textContent = modeError ? sharingFailure(modeError) : "";
-    $("#deskShareTailscaleHelp").hidden = mode !== "tailscale" || tailscale?.active;
-
-    if (!sharingSetup.editing) {
-      $(`#deskShareScope input[value="${["lan", "public"].includes(activeScope) ? activeScope : "official"}"]`).checked = true;
-      if (activeScope !== "official") $("#deskShareAddress").value = account.platformUrl || "";
-    }
-    const chosenScope = sharingSetup.editing ? scope : activeScope;
-    const showingAddress = chosenScope !== "official";
-    $("#deskShareAddressRow").hidden = !showingAddress;
-    $("#deskShareAddress").required = showingAddress;
-    $("#deskShareAddress").disabled = busy || !showingAddress;
-    $("#deskShareScope").disabled = busy;
-    $("#deskShareConnect").disabled = busy;
-    $("#deskShareConnect").textContent = sharingSetup.operation === "browser" ? "正在等待浏览器授权…"
-      : sharingSetup.operation === "checking" ? "正在检测"
-      : signedIn ? "检查连接" : "检查并登录";
-    $("#deskShareLogout").hidden = !signedIn;
-    $("#deskShareLogout").disabled = busy;
-    const loginStatus = $("#deskShareAccount");
-    loginStatus.textContent = signedIn ? "已登录" : "未登录";
-    loginStatus.dataset.tone = signedIn ? "ready" : "neutral";
-    $("#deskShareServerHint").textContent = signedIn
-      ? (account.user?.displayName || account.user?.email || account.user?.username || account.platformUrl || "")
-      : "在浏览器完成平台登录后，回到此处继续。";
-    $("#deskShareServerError").hidden = !sharingSetup.error;
-    $("#deskShareServerError").textContent = sharingSetup.error || "";
-
-    const hasIntent = signedIn && Boolean((account.sharingRequested ?? account.host?.desiredOnline) || verified);
-    const paired = signedIn && Boolean(account.devicePaired);
-    const relay = signedIn && Boolean(account.relayConnected);
-    $("#deskSharePair").textContent = paired ? "已配对" : "待配对";
-    $("#deskSharePair").dataset.ready = String(paired);
-    $("#deskShareRelay").textContent = relay ? "已连接" : "未连接";
-    $("#deskShareRelay").dataset.ready = String(relay);
-    const enable = $("#deskShareEnable");
-    enable.hidden = relayOnline;
-    enable.disabled = !signedIn || busy || (relayOnline && !localDisabled) || !state.gatewayStatusLoaded;
-    enable.textContent = sharingSetup.operation === "sharing" ? "正在处理共享…"
-      : localDisabled ? "开启本机 Host" : "启用共享";
-    $("#deskShareRetry").hidden = !signedIn || !(hasIntent || account.error);
-    $("#deskShareRetry").disabled = busy;
-    const hostError = signedIn ? account.error || account.verification?.error : null;
-    const help = hostError ? sharingFailure(hostError, "共享检查失败。请检查平台的 API 地址与 Relay。")
-      : signedIn && account.relayConfigured === false ? "请让管理员启用平台 Relay，并配置 WSS 地址。" : "";
-    $("#deskShareHostError").hidden = !help;
-    $("#deskShareHostError").textContent = help;
-
-    const apiAddress = sharingApiAddress();
-    const keys = state.apiKeys.filter(usableGatewayKey);
-    const select = $("#deskShareKey");
-    if (select.options.length !== keys.length || keys.some((key, index) => {
-      const option = select.options[index];
-      return option?.value !== key.id || option.text !== key.name;
-    })) {
-      select.replaceChildren(...keys.map((key) => new Option(key.name, key.id)));
-    }
-    const key = keys.find((item) => item.id === sharingSetup.keyId) || keys[0];
-    if (key) sharingSetup.keyId = select.value = key.id;
-    select.disabled = !keys.length || sharingSetup.copyingKey;
-    $("#deskShareKeyDetail").hidden = !key;
-    $("#deskShareKeyDetail").textContent = key ? [
-      key.preset?.provider === "claude" ? "Claude" : "Codex",
-      key.preset?.modelLabel || key.preset?.model,
-      key.maskedKey,
-    ].filter(Boolean).join(" · ") : "";
-    $("#deskShareApi").textContent = apiAddress || "共享就绪后显示";
-    $("#deskShareApi").dataset.ready = String(Boolean(apiAddress));
-    $("#deskShareCopyApi").disabled = !apiAddress;
-    $("#deskShareCopyKey").disabled = !apiAddress || !key || (!key.revealable && key.id !== state.revealedKeyId) || sharingSetup.copyingKey;
-    $("#deskShareCopyExample").disabled = !apiAddress || !key;
-    $("#deskShareAccessHint").textContent = !apiAddress ? (localDisabled ? "请先开启本机 Host。" : "共享就绪后，在另一台电脑上运行调用示例。")
-      : !key ? "请先创建或选择一枚可用的 Gateway Key。"
-      : !key.revealable && key.id !== state.revealedKeyId ? "无法从本机读取此 Key。可使用已保存的 Key，或创建一枚新的。"
-      : mode === "local" ? "在本机运行示例，按提示粘贴 Key。"
-      : mode === "lan" ? "在同一局域网的电脑运行示例。共享时请保持 Agent Gateway 运行。"
-      : mode === "tailscale" ? "在已连接 Tailscale 的电脑运行示例。共享时请保持 Agent Gateway 运行。"
-      : activeScope === "lan" ? "调用方需接入公司网络或 VPN。运行示例，按提示粘贴 Key。"
-      : "在另一台电脑运行示例，按提示粘贴 Key。";
-  }
-
-  async function connectSharingServer(event) {
-    event.preventDefault();
-    if (state.platformAccountPending) return;
-    const desktop = window.codexDesktop;
-    const scope = $("#deskShareScope input:checked").value;
-    state.platformAccountPending = true;
-    sharingSetup.operation = "checking";
-    sharingSetup.error = null;
-    renderPlatformAccount();
-    try {
-      const connection = await desktop.configurePlatformConnection({ scope, baseUrl: $("#deskShareAddress").value.trim() });
-      if (!connection?.ok) {
-        sharingSetup.error = sharingFailure(connection?.error);
-        return;
-      }
-      state.platformAccount = connection.account;
-      sharingSetup.editing = false;
-      state.openAiHostMode = "local";
-      state.onlineHostCheck = null;
-      if (!state.platformAccount.signedIn) {
-        sharingSetup.operation = "browser";
-        renderPlatformAccount();
-        state.platformAccount = await desktop.platformBrowserLogin();
-      }
-      if (state.platformAccount.error) sharingSetup.error = sharingFailure(state.platformAccount.error);
-    } catch (error) {
-      sharingSetup.error = sharingFailure(error, sharingSetup.operation === "browser"
-        ? "未能完成登录，请在浏览器授权后重试。" : "无法保存服务器设置，请重试。");
-    } finally {
-      state.platformAccountPending = false;
-      sharingSetup.operation = null;
-      renderPlatformAccount();
-    }
-  }
-
-  async function enableRelaySharing() {
-    const account = state.platformAccount;
-    if (state.platformAccountPending || sharingSetup.editing || !account.signedIn) return;
-    if (state.gatewayStatusLoaded && !state.gatewayEnabled) {
-      await toggleGatewayHost();
-      return;
-    }
-    sharingSetup.operation = "sharing";
-    try {
-      await setPlatformOnline(true);
-    } finally {
-      sharingSetup.operation = null;
-      renderSharingSetup();
-    }
-  }
-
-  async function refreshDesktopSharing({ checkTailscale = false } = {}) {
-    if (!sharingAvailable || state.platformAccountPending) return;
-    const request = ++sharingSetup.statusRequest;
-    const desktop = window.codexDesktop;
-    const readTailscale = tailscaleSharingAvailable && (checkTailscale || sharingMode() === "tailscale" || sharingSetup.tailscale?.active);
-    const [lan, tailscale] = await Promise.allSettled([
-      desktop.getLanSharing(),
-      readTailscale ? desktop.getTailscaleSharing() : null,
-    ]);
-    if (request !== sharingSetup.statusRequest || state.platformAccountPending) return;
-    if (lan.status === "fulfilled") sharingSetup.lan = lan.value;
-    if (tailscale.status === "fulfilled" && tailscale.value) sharingSetup.tailscale = tailscale.value;
-    renderSharingSetup();
-  }
-
-  async function updateDesktopSharing(operation) {
-    if (state.platformAccountPending) return;
-    if (operation !== "stopping" && state.gatewayStatusLoaded && !state.gatewayEnabled) {
-      await toggleGatewayHost();
-      return;
-    }
-    sharingSetup.statusRequest += 1;
-    state.platformAccountPending = true;
-    sharingSetup.operation = operation;
-    sharingSetup.modeError = null;
-    renderPlatformAccount();
-    try {
-      const desktop = window.codexDesktop;
-      const result = await (operation === "lan" ? desktop.startLanSharing($("#deskShareAdapter").value)
-        : operation === "tailscale" ? desktop.startTailscaleSharing() : desktop.stopApiSharing());
-      if (result.lan) sharingSetup.lan = result.lan;
-      if (result.tailscale) sharingSetup.tailscale = result.tailscale;
-      if (result.account) state.platformAccount = result.account;
-      if (result.error) {
-        if (operation !== "tailscale" || result.tailscale?.error?.code !== result.error.code) {
-          sharingSetup.modeError = result.error;
-        }
-        return;
-      }
-      state.openAiHostMode = "local";
-      state.onlineHostCheck = null;
-      if (operation === "stopping") {
-        sharingSetup.mode = "local";
-        showToast("已停止共享。", "success");
-      }
-    } catch {
-      sharingSetup.modeError = { code: operation === "lan" ? "LAN_START_FAILED"
-        : operation === "tailscale" ? "TAILSCALE_SHARE_UNAVAILABLE" : "SHARING_STOP_FAILED" };
-    } finally {
-      state.platformAccountPending = false;
-      sharingSetup.operation = null;
-      renderPlatformAccount();
-    }
-  }
-
-  async function copySharingKey() {
-    const apiAddress = sharingApiAddress();
-    const key = gatewayKeyById(sharingSetup.keyId);
-    if (!apiAddress || !key || sharingSetup.copyingKey || !usableGatewayKey(key)) return;
-    sharingSetup.copyingKey = true;
-    renderSharingSetup();
-    try {
-      const secret = key.id === state.revealedKeyId ? state.revealedApiKey
-        : (await apiFetch(`/api-keys/${encodeURIComponent(key.id)}/secret`, { timeout: 8_000 })).key;
-      const current = gatewayKeyById(key.id);
-      if (sharingApiAddress() === apiAddress && secret && current && usableGatewayKey(current)) {
-        await copyPlainText(secret, "API Key 已复制到剪贴板。");
-      }
-    } catch {
-      showToast("无法读取此 Gateway Key。", "error");
-    } finally {
-      sharingSetup.copyingKey = false;
-      renderSharingSetup();
-    }
-  }
-
-  function copySharingExample() {
-    const baseUrl = sharingApiAddress();
-    const key = gatewayKeyById(sharingSetup.keyId);
-    if (!baseUrl || !key || !usableGatewayKey(key)) return;
-    const quote = (value) => "'" + String(value).replaceAll("'", "''") + "'";
-    const example = [
-      '$key = [System.Net.NetworkCredential]::new("", (Read-Host "Gateway Key" -AsSecureString)).Password',
-      `$body = @{ model = ${quote(key.preset.model)}; messages = @(@{ role = 'user'; content = 'Reply with OK only.' }) } | ConvertTo-Json -Depth 4`,
-      "try {",
-      `  Invoke-RestMethod -Uri ${quote(baseUrl + "/chat/completions")} -Method Post -Headers @{ Authorization = "Bearer $key" } -ContentType 'application/json' -Body $body`,
-      "} finally { Remove-Variable key }",
-    ].join("\r\n");
-    void copyPlainText(example, "调用示例已复制。");
-  }
-
-  function initializeSharingSetup() {
-    if (!sharingAvailable) return;
-    for (const id of ["deskShareStart", "deskShareNav", "deskShareFromAccount"]) document.getElementById(id).hidden = false;
-    $("#deskShareTailscaleMode").hidden = !tailscaleSharingAvailable;
-    $("#deskShareFromAccount").addEventListener("click", () => {
-      closePlatformAccountDialog();
-      sharingSetup.mode = "public";
-      $("#deskShareAdvanced").open = true;
-      navigateDesktop("share");
-    });
-    $("#deskShareMode").addEventListener("change", (event) => {
-      const mode = event.target.value;
-      sharingSetup.mode = mode;
-      sharingSetup.modeError = null;
-      renderSharingSetup();
-      if (mode === "local" && activeSharingMode() !== "local") void updateDesktopSharing("stopping");
-      if (mode === "lan" || mode === "tailscale") void refreshDesktopSharing();
-    });
-    $("#deskShareAdapter").addEventListener("change", renderSharingSetup);
-    $("#deskShareStartLan").addEventListener("click", () => void updateDesktopSharing("lan"));
-    $("#deskShareStartTailscale").addEventListener("click", () => void updateDesktopSharing("tailscale"));
-    $("#deskShareTailscaleHelp").addEventListener("click", async () => {
-      const url = sharingSetup.tailscale?.installed === false ? "https://tailscale.com/download/windows"
-        : "https://tailscale.com/docs/features/tailscale-serve";
-      try {
-        await window.codexDesktop.openExternal(url);
-      } catch {
-        showToast("无法打开链接。", "error");
-      }
-    });
-    $("#deskShareStop").addEventListener("click", () => void updateDesktopSharing("stopping"));
-    $("#deskShareServerForm").addEventListener("input", () => {
-      const scope = $("#deskShareScope input:checked").value;
-      const account = state.platformAccount;
-      sharingSetup.editing = scope !== (account.platformScope || "official")
-        || (scope !== "official" && $("#deskShareAddress").value.trim() !== account.platformUrl);
-      sharingSetup.error = null;
-      renderSharingSetup();
-    });
-    $("#deskShareServerForm").addEventListener("submit", (event) => void connectSharingServer(event));
-    $("#deskShareLogout").addEventListener("click", () => void logoutPlatformAccount());
-    $("#deskShareEnable").addEventListener("click", () => void enableRelaySharing());
-    $("#deskShareRetry").addEventListener("click", () => void refreshPlatformAccount());
-    $("#deskShareCopyApi").addEventListener("click", () => void copyPlainText(sharingApiAddress(), "API 地址已复制。"));
-    $("#deskShareCopyKey").addEventListener("click", () => void copySharingKey());
-    $("#deskShareKey").addEventListener("change", (event) => {
-      sharingSetup.keyId = event.target.value;
-      renderSharingSetup();
-    });
-    $("#deskShareCopyExample").addEventListener("click", copySharingExample);
-    $("#deskShareCreateKey").addEventListener("click", () => {
-      sharingSetup.creatingKey = true;
-      $("#deskShareBackToGuide").hidden = false;
-      navigateDesktop("keys");
-      elements.apiKeyName.focus({ preventScroll: true });
-    });
-    $("#deskShareBackToGuide").addEventListener("click", () => {
-      sharingSetup.creatingKey = false;
-      $("#deskShareBackToGuide").hidden = true;
-      navigateDesktop("share");
-    });
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) void refreshDesktopSharing({ checkTailscale: true });
-    });
-    renderSharingSetup();
   }
 
   function providerConnected(provider) {
@@ -4269,7 +2816,7 @@
     if (!providers.length) return { view: "connections", label: "连接模型" };
     const key = state.apiKeys.find((item) => usableGatewayKey(item) && providers.includes(item.preset?.provider || "codex"));
     if (!key) return { view: "keys", provider: providers[0], label: "创建 Gateway Key" };
-    if (state.gatewayStatusLoaded && !state.gatewayEnabled) return { view: "usage", label: "管理 Host" };
+    if (state.gatewayStatusLoaded && !state.gatewayEnabled) return { view: "usage", label: "管理服务" };
     return { key, label: "测试 Gateway Key" };
   }
 
@@ -4290,6 +2837,8 @@
     const next = desktopNextStep();
     $("#deskNext span").textContent = next.label;
     $("#deskNext").disabled = Boolean(next.provider && !state.modelCatalogLoaded);
+    quickConnect.renderGuide();
+    quickConnect.renderQuick();
   }
 
   function renderDesktopConnections() {
@@ -4465,7 +3014,8 @@
     $(".sidebar-footer").prepend(elements.settingsButton);
     $("#deskClaudeEditor").append(elements.claudeConnectionForm);
     $("#deskDiagnostics").append(elements.codexReadinessPanel);
-    $("#apiGatewayTitle").textContent = "Gateway Key";
+    $("#apiGatewayTitle").textContent = "调用密钥";
+    $("#deskNext").nextElementSibling.textContent = "管理服务";
     elements.generateApiKey.lastChild.textContent = "创建 Gateway Key";
     $(".secure-chip", elements.apiGatewayPanel).hidden = true;
     $("#usageDashboardTitle").textContent = "全部任务用量";
@@ -4481,6 +3031,7 @@
     $("#deskCopyEndpoint").addEventListener("click", () => void copyPlainText($("#deskEndpoint").textContent, "API 地址已复制。"));
     for (const control of $$("[data-desk-view]")) control.addEventListener("click", () => navigateDesktop(control.dataset.deskView));
     initializeSharingSetup();
+    quickConnect.initialize();
     for (const control of $$("[data-create-for]")) control.addEventListener("click", () => openProviderKeys(control.dataset.createFor));
     for (const control of $$(".desk-models summary")) control.addEventListener("click", (event) => {
       if (control.getAttribute("aria-disabled") === "true") event.preventDefault();
@@ -4509,6 +3060,7 @@
       $("#deskClaudeAction").focus();
     });
     $("#deskTestNew").addEventListener("click", () => openKeyTest(state.revealedKeyId));
+    $("#deskQuickNew").addEventListener("click", () => quickConnect.openQuick(state.revealedKeyId));
     $("#deskTestKey").addEventListener("change", updateKeyTestSelection);
     $("#deskTestForm").addEventListener("submit", sendKeyTest);
     $("#deskCloseTest").addEventListener("click", () => $("#deskTestDialog").close());
@@ -4716,7 +3268,6 @@
 
   function renderGatewayHostStatus() {
     const enabled = state.gatewayEnabled;
-    const activeKeyCount = state.apiKeys.filter((key) => key.active !== false && !key.revokedAt).length;
     elements.gatewayHostStatus.classList.toggle("online", enabled);
     elements.gatewayHostStatus.classList.toggle("offline", !enabled);
     elements.gatewayHostStatusText.textContent = state.gatewayStatusLoaded
@@ -4732,11 +3283,6 @@
     elements.gatewayDashboard.classList.toggle("gateway-offline", state.gatewayStatusLoaded && !enabled);
     elements.externalTaskEndpoint.closest(".gateway-endpoints")
       ?.setAttribute("aria-disabled", String(state.gatewayStatusLoaded && !enabled));
-    if (elements.apiAddress) {
-      elements.apiAddress.textContent = state.gatewayStatusLoaded && !enabled
-        ? `${location.host || "127.0.0.1"} · Host 已关闭`
-        : `${location.host || "127.0.0.1"} · ${activeKeyCount} Keys`;
-    }
     renderGatewayMonitor();
     renderSharingSetup();
   }
@@ -4853,6 +3399,7 @@
       const identity = document.createElement("div");
       identity.className = "key-identity";
       const name = document.createElement("strong");
+      if (key.name) name.dataset.i18nIgnore = "";
       name.textContent = key.name || "未命名密钥";
       const masked = document.createElement("code");
       masked.textContent = `${key.maskedKey || "ccc_live_••••"}${key.createdAt ? ` · ${formatKeyDate(key.createdAt)}` : ""}`;
@@ -4966,6 +3513,7 @@
     const accept = elements.acceptLocalTerms;
     if (!dialog || !consent || !accept) return Promise.reject(new Error("Local terms confirmation is unavailable."));
 
+    $("#termsLanguage").onchange = (event) => setLanguage(event.target.value, { refresh: false });
     consent.checked = false;
     accept.disabled = true;
     consent.onchange = () => { accept.disabled = !consent.checked; };
@@ -5155,33 +3703,36 @@
     }
   }
 
+  async function issueKey(settings) {
+    const payload = await apiFetch("/api-keys", { method: "POST", body: JSON.stringify(settings) });
+    if (!payload?.key) throw new Error("服务端未返回新密钥。");
+    const { key: secret, ...record } = payload;
+    if (desktopWorkspace && record.id) {
+      state.apiKeys = [record, ...state.apiKeys.filter((item) => item.id !== record.id)];
+    }
+    clearRevealedApiKey();
+    state.revealedKeyId = record.id;
+    state.revealedApiKey = secret;
+    await loadApiKeys({ quiet: true });
+    return record;
+  }
+
   async function createApiKey(event) {
     event.preventDefault();
     if (elements.generateApiKey.disabled) return;
     elements.generateApiKey.disabled = true;
     try {
-      const payload = await apiFetch("/api-keys", {
-        method: "POST",
-        body: JSON.stringify({
-          name: elements.apiKeyName.value.trim() || undefined,
-          provider: elements.apiKeyProvider.value,
-          model: elements.apiKeyModel.value,
-          effort: elements.apiKeyEffort.value.toLowerCase(),
-          speed: elements.apiKeySpeed.value.toLowerCase(),
-          permission: elements.apiKeyPermission.value,
-        }),
+      const record = await issueKey({
+        name: elements.apiKeyName.value.trim() || undefined,
+        provider: elements.apiKeyProvider.value,
+        model: elements.apiKeyModel.value,
+        effort: elements.apiKeyEffort.value.toLowerCase(),
+        speed: elements.apiKeySpeed.value.toLowerCase(),
+        permission: elements.apiKeyPermission.value,
       });
-      if (!payload?.key) throw new Error("服务端未返回新密钥。");
-      const { key: secret, ...record } = payload;
-      if (desktopWorkspace && record.id) {
-        state.apiKeys = [record, ...state.apiKeys.filter((item) => item.id !== record.id)];
-      }
-      state.revealedKeyId = record.id;
-      state.revealedApiKey = secret;
-      elements.apiKeySecret.value = secret;
+      elements.apiKeySecret.value = state.revealedApiKey;
       elements.apiKeyReveal.hidden = false;
       elements.apiKeyName.value = "";
-      await loadApiKeys({ quiet: true });
       if (sharingSetup.creatingKey && $(".desk-nav [aria-current]")?.dataset.deskView === "keys") {
         sharingSetup.creatingKey = false;
         sharingSetup.keyId = record.id;
@@ -5328,8 +3879,13 @@
       button.classList.toggle("online", online);
       button.setAttribute("aria-pressed", String(online));
     });
-    if (elements.platformOnlineHostButton) elements.platformOnlineHostButton.textContent = "Online Host";
-    if (elements.shareOnlineButton) elements.shareOnlineButton.textContent = online ? "Stop sharing" : "Share online";
+    if (elements.platformOnlineHostButton) elements.platformOnlineHostButton.textContent = sharingAvailable ? "共享 API" : "Online Host";
+    if (elements.shareOnlineButton) elements.shareOnlineButton.textContent = sharingAvailable ? "共享 API" : online ? "Stop sharing" : "Share online";
+    if (sharingAvailable) {
+      elements.platformProfileOnlineButton.hidden = true;
+      elements.platformOnlineHostButton.removeAttribute("aria-pressed");
+      elements.shareOnlineButton.removeAttribute("aria-pressed");
+    }
     renderOpenAiHostEndpoint();
     renderSharingSetup();
   }
@@ -5463,6 +4019,7 @@
         showToast(sharingFailure(nextAccount?.error, onlineHostFailureMessage(state.onlineHostCheck)), "error", 8_000);
         return;
       }
+      sharingSetup.mode = null;
       state.openAiHostMode = enabled ? "online" : "local";
       state.onlineHostCheck = enabled ? nextAccount.verification : null;
       const message = sharingSetup.operation === "sharing"
@@ -5475,7 +4032,7 @@
     } finally {
       state.platformAccountPending = false;
       renderPlatformAccount();
-      if (enabled) void refreshDesktopSharing();
+      await refreshDesktopSharing();
     }
   }
 
@@ -5487,24 +4044,15 @@
       state.platformAccount = await window.codexDesktop.platformLogout();
       state.openAiHostMode = "local";
       closePlatformAccountDialog();
+      sharingSetup.mode = null;
       showToast("已退出平台账号。", "success");
     } catch (error) {
       showToast(error?.message || "无法退出平台账号。", "error");
     } finally {
       state.platformAccountPending = false;
       renderPlatformAccount();
+      await refreshDesktopSharing();
     }
-  }
-
-  function tailscaleFunnelMessage(status) {
-    if (state.language === "zh") return status?.message || "正在检查 Tailscale 与 Funnel 状态…";
-    if (!status) return "Checking Tailscale and Funnel status…";
-    if (!status.installed) return "Tailscale was not detected. Install and sign in before enabling the public Host.";
-    if (status.conflict) return "Port 443 is already used by another local Funnel service. This app will not overwrite it.";
-    if (status.active) return "The public Host is online. Other devices can use the base_url below.";
-    if (status.connected) return "Tailscale is connected and ready to enable the free public Host.";
-    if (/needslogin/i.test(status.backendState || "")) return "Tailscale is installed but not signed in. Continue to connect and sign in.";
-    return "Tailscale is installed but not connected. Continue to connect and enable the public Host.";
   }
 
   function renderOpenAiHostEndpoint() {
@@ -5537,10 +4085,9 @@
       ONLINE_HOST_PROVIDER_UNKNOWN: "The selected Public Host provider is unknown.",
       ONLINE_HOST_INACTIVE: "The Public Host is not enabled.",
       ONLINE_HOST_NOT_PUBLIC: "The platform returned only a local development address. Deploy the platform with a public HTTPS domain first.",
-      ONLINE_HOST_PUBLIC_DNS_FAILED: "Public DNS did not return a routable Funnel address.",
+      ONLINE_HOST_PUBLIC_DNS_FAILED: "Public DNS did not return a routable address.",
       ONLINE_HOST_PUBLIC_TLS_FAILED: "The real public TLS handshake failed.",
       OPENAI_ROUTE_PUBLIC_TLS_FAILED: "The public TLS route became unstable during verification.",
-      ONLINE_HOST_REPAIR_FAILED: "Public TLS failed repeatedly and automatic Funnel repair did not complete.",
       ONLINE_HOST_TIMEOUT: "The public request timed out.",
       ONLINE_HOST_UNREACHABLE: "The Public Host is unreachable.",
       OPENAI_ROUTE_TIMEOUT: "The compatible API route timed out.",
@@ -5594,13 +4141,10 @@
     elements.openAiHostCheckStatus.hidden = false;
     elements.openAiHostCheckStatus.className = `online-host-check-status ${result.ok ? "success" : "failed"}`;
     if (result.ok) {
-      const repaired = result.repair?.succeeded === true;
-      const routeDescription = result.providerId === "coding-agent-platform"
-        ? (state.language !== "zh" ? "platform route, authentication, and Request ID verified" : "平台路由、鉴权与 Request ID 正常")
-        : (state.language !== "zh" ? "real public edge, authentication, and Request ID verified" : "真实公网边缘、鉴权与 Request ID 正常");
+      const provider = result.providerLabel || result.providerId;
       elements.openAiHostCheckStatus.textContent = state.language !== "zh"
-        ? `Online · ${result.providerLabel || result.providerId} · ${result.latencyMs} ms · ${routeDescription}${repaired ? " · Funnel repaired" : ""}`
-        : `已在线 · ${result.providerLabel || result.providerId} · ${result.latencyMs} ms · ${routeDescription}${repaired ? " · Funnel 已自动修复" : ""}`;
+        ? `Online · ${provider} · ${result.latencyMs} ms · platform route, authentication, and Request ID verified`
+        : `已在线 · ${provider} · ${result.latencyMs} ms · 平台路由、鉴权与 Request ID 正常`;
       return;
     }
     const failure = onlineHostFailureMessage(result);
@@ -5628,19 +4172,9 @@
         state.platformAccount = await desktop.getPlatformAccount();
         renderPlatformAccount();
       }
-      if (!quiet || result?.repair?.attempted) {
-        const repaired = result?.repair?.succeeded === true;
-        showToast(
-          repaired
-            ? (state.language !== "zh"
-              ? "The public TLS route was repaired automatically and passed the real public check."
-              : "公网 TLS 路由已自动修复并通过真实公网检查。")
-            : result?.ok
-              ? (state.language !== "zh" ? "Public Host check passed." : "公网 Host 检查成功。")
-              : onlineHostFailureMessage(result),
-          result?.ok ? "success" : "error",
-          result?.ok ? 5_000 : 8_000,
-        );
+      if (!quiet) {
+        showToast(result?.ok ? "公网 Host 检查成功。" : onlineHostFailureMessage(result),
+          result?.ok ? "success" : "error", result?.ok ? 5_000 : 8_000);
       }
     } catch (error) {
       state.onlineHostCheck = {
@@ -5674,162 +4208,6 @@
       showToast(onlineHostFailureMessage(account?.verification), "error", 8_000);
     }
     renderOpenAiHostEndpoint();
-  }
-
-  function disarmTailscaleFunnelToggle() {
-    if (state.tailscaleFunnelConfirmTimer) clearTimeout(state.tailscaleFunnelConfirmTimer);
-    state.tailscaleFunnelConfirmTimer = null;
-    if (!elements.toggleTailscaleFunnel) return;
-    elements.toggleTailscaleFunnel.dataset.confirm = "false";
-    elements.toggleTailscaleFunnel.classList.remove("armed");
-    renderTailscaleFunnel();
-  }
-
-  function renderTailscaleFunnel() {
-    if (!elements.tailscaleFunnelStatus || !elements.tailscaleFunnelIndicator) return;
-    const status = state.tailscaleFunnel;
-    const desktopAvailable = Boolean(
-      window.codexDesktop?.getTailscaleFunnelStatus
-      && window.codexDesktop?.setTailscaleFunnelEnabled,
-    );
-    let tone = "checking";
-    let label = "正在检查";
-    if (!desktopAvailable) {
-      tone = "warning";
-      label = "状态不可用";
-    } else if (!state.tailscaleFunnelPending && status) {
-      if (status.active) {
-        tone = "online";
-        label = "公网已开启";
-      } else if (status.conflict) {
-        tone = "warning";
-        label = "配置冲突";
-      } else if (status.installed && status.connected) {
-        tone = "ready";
-        label = "已连接，等待开启";
-      } else if (status.installed) {
-        tone = "warning";
-        label = "等待 Tailscale 连接";
-      } else {
-        tone = "error";
-        label = "尚未安装";
-      }
-    }
-
-    elements.tailscaleFunnelStatus.textContent = desktopAvailable
-      ? tailscaleFunnelMessage(status)
-      : "仅桌面应用支持一键 Tailscale Funnel。";
-    elements.tailscaleFunnelIndicator.className = `online-host-indicator ${tone}`;
-    elements.tailscaleFunnelIndicator.querySelector("span").textContent = state.tailscaleFunnelPending
-      ? (status?.active ? "正在关闭…" : "正在开启…")
-      : label;
-
-    const baseUrl = status?.active && typeof status.baseUrl === "string" ? status.baseUrl : "";
-    elements.tailscaleFunnelUrlRow.hidden = !baseUrl;
-    elements.tailscaleFunnelBaseUrl.textContent = baseUrl || "—";
-    elements.copyTailscaleBaseUrl.disabled = state.tailscaleFunnelPending || !baseUrl;
-
-    elements.refreshTailscaleFunnel.disabled = state.tailscaleFunnelPending || !desktopAvailable;
-    elements.toggleTailscaleFunnel.disabled = state.tailscaleFunnelPending
-      || !desktopAvailable
-      || !status?.installed
-      || status?.conflict === true;
-    elements.toggleTailscaleFunnel.classList.toggle("online", status?.active === true);
-    elements.toggleTailscaleFunnel.setAttribute("aria-pressed", String(status?.active === true));
-    if (elements.toggleTailscaleFunnel.dataset.confirm !== "true") {
-      elements.toggleTailscaleFunnel.textContent = status?.active ? "关闭公网" : "开启公网";
-    }
-
-    const showHelp = desktopAvailable && (!status?.installed || Boolean(status?.error?.actionUrl));
-    elements.openTailscaleDownload.hidden = !showHelp;
-    elements.openTailscaleDownload.textContent = status?.error?.actionUrl ? "打开操作页面" : "安装 Tailscale";
-    renderOpenAiHostEndpoint();
-  }
-
-  async function refreshTailscaleFunnel({ quiet = false } = {}) {
-    const desktop = window.codexDesktop;
-    if (!desktop?.getTailscaleFunnelStatus || state.tailscaleFunnelPending) {
-      renderTailscaleFunnel();
-      return;
-    }
-    let checkPublicRoute = false;
-    state.tailscaleFunnelPending = true;
-    renderTailscaleFunnel();
-    try {
-      const status = await desktop.getTailscaleFunnelStatus();
-      const wasActive = state.tailscaleFunnel?.active === true;
-      if (state.onlineHostCheck?.baseUrl && state.onlineHostCheck.baseUrl !== status?.baseUrl) {
-        state.onlineHostCheck = null;
-      }
-      state.tailscaleFunnel = status;
-      if (state.openAiHostMode === null || (!wasActive && status?.active)) {
-        state.openAiHostMode = status?.active && status?.baseUrl ? "online" : "local";
-      }
-      checkPublicRoute = status?.active === true && Boolean(status?.baseUrl);
-      if (status?.error?.actionUrl) state.tailscaleHelpUrl = status.error.actionUrl;
-    } catch (error) {
-      state.tailscaleFunnel = {
-        installed: false,
-        connected: false,
-        active: false,
-        online: false,
-        message: error?.message || "无法检查 Tailscale Funnel 状态。",
-      };
-      if (!quiet) showToast(error?.message || "无法检查 Tailscale Funnel 状态。", "error", 6_000);
-    } finally {
-      state.tailscaleFunnelPending = false;
-      renderTailscaleFunnel();
-    }
-    if (checkPublicRoute) void runOnlineHostCheck({ quiet: true });
-  }
-
-  async function toggleTailscaleFunnel() {
-    const desktop = window.codexDesktop;
-    if (!desktop?.setTailscaleFunnelEnabled || state.tailscaleFunnelPending) return;
-    const enable = state.tailscaleFunnel?.active !== true;
-    if (enable && elements.toggleTailscaleFunnel.dataset.confirm !== "true") {
-      elements.toggleTailscaleFunnel.dataset.confirm = "true";
-      elements.toggleTailscaleFunnel.classList.add("armed");
-      elements.toggleTailscaleFunnel.textContent = "确认公开到互联网";
-      state.tailscaleFunnelConfirmTimer = window.setTimeout(disarmTailscaleFunnelToggle, 6_000);
-      return;
-    }
-    disarmTailscaleFunnelToggle();
-    state.tailscaleFunnelPending = true;
-    renderTailscaleFunnel();
-    try {
-      const result = await desktop.setTailscaleFunnelEnabled(enable);
-      if (!result?.ok) {
-        if (result?.error?.actionUrl) state.tailscaleHelpUrl = result.error.actionUrl;
-        state.tailscaleFunnel = {
-          ...(state.tailscaleFunnel || {}),
-          error: result?.error || null,
-          message: result?.error?.message || state.tailscaleFunnel?.message,
-        };
-        throw new Error(result?.error?.message || "Tailscale Funnel 操作失败。");
-      }
-      state.tailscaleFunnel = result.status;
-      state.onlineHostCheck = null;
-      state.openAiHostMode = enable && result.status?.active ? "online" : "local";
-      showToast(enable ? "公网 Host 已开启。请保持本程序运行。" : "公网 Host 已关闭。", "success", 6_000);
-      if (enable && !state.gatewayEnabled) {
-        showToast("API Host 当前已关闭，公网请求仍会返回 503；请在首页重新开启 Host。", "warning", 8_000);
-      }
-    } catch (error) {
-      showToast(error?.message || "Tailscale Funnel 操作失败。", "error", 8_000);
-    } finally {
-      state.tailscaleFunnelPending = false;
-      renderTailscaleFunnel();
-    }
-  }
-
-  async function openTailscaleHelp() {
-    if (!window.codexDesktop?.openExternal) return;
-    try {
-      await window.codexDesktop.openExternal(state.tailscaleHelpUrl || "https://tailscale.com/download/windows");
-    } catch (error) {
-      showToast(error?.message || "无法打开 Tailscale 页面。", "error");
-    }
   }
 
   function setReleaseStatus(text, tone = "idle") {
@@ -6120,6 +4498,7 @@
         : "默认为 4310；修改后重启程序生效";
       elements.desktopPortInput.disabled = !desktop?.setDesktopPort;
       elements.saveDesktopPort.disabled = !desktop?.setDesktopPort;
+      return preferences?.language;
     } catch {
       elements.minimizeToTrayToggle.checked = false;
       elements.desktopPortInput.value = "4310";
@@ -6192,13 +4571,6 @@
     });
     elements.minimizeToTrayToggle.addEventListener("change", () => void updateTrayPreference());
     elements.desktopPortForm.addEventListener("submit", (event) => void updateDesktopPort(event));
-    elements.refreshTailscaleFunnel?.addEventListener("click", () => void refreshTailscaleFunnel());
-    elements.toggleTailscaleFunnel?.addEventListener("click", () => void toggleTailscaleFunnel());
-    elements.copyTailscaleBaseUrl?.addEventListener("click", () => {
-      const baseUrl = state.tailscaleFunnel?.baseUrl;
-      if (baseUrl) void copyPlainText(baseUrl, "公网 base_url 已复制。");
-    });
-    elements.openTailscaleDownload?.addEventListener("click", () => void openTailscaleHelp());
     elements.platformAccountButton.addEventListener("click", openPlatformAccountDialog);
     elements.closePlatformAccountDialog.addEventListener("click", closePlatformAccountDialog);
     elements.platformAccountDialog.addEventListener("click", (event) => {
@@ -6208,9 +4580,16 @@
     elements.platformLocalHomepageUrl.addEventListener("click", () => void openPlatformHomepage(DEFAULT_PLATFORM_LOCAL_HOMEPAGE_URL));
     elements.platformPublicHomepageUrl.addEventListener("click", () => void openPlatformHomepage());
     elements.platformLogoutButton.addEventListener("click", () => void logoutPlatformAccount());
-    elements.platformProfileOnlineButton.addEventListener("click", () => void setPlatformOnline());
-    elements.platformOnlineHostButton.addEventListener("click", () => void setPlatformOnline());
-    elements.shareOnlineButton.addEventListener("click", () => void setPlatformOnline());
+    for (const button of [elements.platformProfileOnlineButton, elements.platformOnlineHostButton, elements.shareOnlineButton]) {
+      button.addEventListener("click", () => {
+        if (!sharingAvailable) return void setPlatformOnline();
+        closePlatformAccountDialog();
+        sharingSetup.mode = null;
+        sharingSetup.editing = false;
+        sharingSetup.modeError = null;
+        navigateDesktop("share");
+      });
+    }
     elements.openPlatformPortal.addEventListener("click", () => void openPlatformPortal());
     elements.themeDarkButton.addEventListener("click", () => setTheme("dark", { notify: true }));
     elements.themeLightButton.addEventListener("click", () => setTheme("light", { notify: true }));
@@ -6272,7 +4651,6 @@
     elements.pickProjectButton.addEventListener("click", () => void pickProject());
     elements.folderFallback.addEventListener("change", handleBrowserFolder);
     elements.runButton.addEventListener("click", () => void startTask());
-    elements.newTaskButton?.addEventListener("click", newTask);
     elements.openApiTestBench.addEventListener("click", newTask);
     elements.closeApiTestBench.addEventListener("click", hideApiTestBench);
     elements.refreshHistory.addEventListener("click", () => void loadHistory());
@@ -6314,7 +4692,6 @@
       });
     });
 
-    elements.apiDocsButton?.addEventListener("click", focusApiKeyPanel);
     elements.manageApiKeysButton.addEventListener("click", focusApiKeyPanel);
     elements.gatewayHostToggle.addEventListener("click", () => void toggleGatewayHost());
     elements.openAiHostCheck.addEventListener("click", () => void runOnlineHostCheck());
@@ -6400,7 +4777,6 @@
       localizationObserver?.disconnect();
       state.desktopUpdateUnsubscribe?.();
       closeTaskStreams();
-      if (state.tailscaleFunnelConfirmTimer) clearTimeout(state.tailscaleFunnelConfirmTimer);
       if (state.gatewayMonitorTimer) clearInterval(state.gatewayMonitorTimer);
       if (state.onlineHostMonitorTimer) clearInterval(state.onlineHostMonitorTimer);
       if (state.socketRetry) clearTimeout(state.socketRetry);
@@ -6411,9 +4787,8 @@
   async function initialize() {
     if (desktopWorkspace) initializeDesktopWorkspace();
     initializeTheme();
-    initializeLocalization();
+    initializeLocalization(await initializeDesktopPreferences());
     await requireLocalTermsAcceptance();
-    if (elements.apiAddress) elements.apiAddress.textContent = location.host || "127.0.0.1";
     elements.restEndpoint.textContent = `${location.origin}${API_BASE}`;
     renderOpenAiHostEndpoint();
     renderPlatformAccount();
@@ -6432,7 +4807,6 @@
     void checkCodexReadiness({ quiet: true });
     void loadClaudeConnectionStatus();
     void initializeReleaseTools();
-    void initializeDesktopPreferences();
     void refreshPlatformAccount({ quiet: true });
 
     const results = await Promise.allSettled([
@@ -6448,7 +4822,7 @@
     state.gatewayMonitorTimer = window.setInterval(() => {
       if (!document.hidden) void refreshGatewayMonitorData({ quiet: true, includeUsage: false });
       if (!document.hidden && (sharingSetup.lan?.active || sharingSetup.tailscale?.active || $(".desk-nav [aria-current]")?.dataset.deskView === "share")) {
-        void refreshDesktopSharing();
+        void refreshDesktopSharing().then(() => { if (desktopWorkspace) quickConnect.renderQuick(); });
       }
     }, 5_000);
     state.onlineHostMonitorTimer = window.setInterval(() => {

@@ -23,6 +23,7 @@ export function normalizeDesktopPreferences(value) {
     minimizeToTray: value?.minimizeToTray === true,
     port: normalizedPort(value?.port),
   };
+  if (value?.language === "en" || value?.language === "zh") preferences.language = value.language;
   if (value?.platformConnection) {
     try {
       preferences.platformConnection = Object.freeze(normalizePlatformConnection(value.platformConnection));

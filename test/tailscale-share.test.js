@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import net from "node:net";
 import test from "node:test";
+import { createApiSharing } from "../src/electron/api-sharing.js";
+import { LanShare } from "../src/electron/lan-share.js";
 import { TailscaleShare } from "../src/electron/tailscale-share.js";
 import { startServer } from "../src/server/app.js";
 
@@ -159,4 +161,67 @@ test("an unverified Serve start rolls back its proxy and child process", async (
   assert.equal(state.child.killed, true);
   assert.equal((await share.status()).baseUrl, null);
   await assert.rejects(fetch(`${state.target}/v1/models`, { signal: AbortSignal.timeout(2_000) }), /fetch failed/);
+});
+
+test("failed switches keep the working share and successful switches leave one active mode", async (t) => {
+  const { share, state } = fixture(t);
+  const lan = new LanShare({ port: 0, adapters: () => [{ name: "test", address: "127.0.0.1", prefix: 8 }] });
+  let sharingRequested = true;
+  const sharing = createApiSharing({
+    gateway: () => enabledGateway,
+    platform: () => ({ sharingRequested }),
+    suspendRelay: () => { sharingRequested = false; },
+    lan, tailscale: share, funnel: { status: async () => ({ active: false }) },
+  });
+  t.after(() => sharing.stopPrivate());
+  const missing = await sharing.change("lan", "192.0.2.1");
+  assert.equal(missing.mode, "public");
+  assert.equal(missing.error.code, "LAN_ADAPTER_UNAVAILABLE");
+  assert.equal(sharing.allowRelay(), true);
+
+  const local = await sharing.change("lan", "127.0.0.1");
+  assert.equal(local.mode, "lan");
+  assert.equal(sharingRequested, false);
+  assert.equal(sharing.allowRelay(), false);
+  state.config = { TCP: { 8443: { HTTPS: true } } };
+  const conflict = await sharing.change("tailscale");
+  assert.equal(conflict.error.code, "TAILSCALE_SERVE_CONFLICT");
+  assert.equal(conflict.mode, "lan");
+  assert.equal(conflict.lan.baseUrl, local.lan.baseUrl);
+  const probe = await fetch(local.lan.baseUrl + "/admin");
+  assert.equal(probe.status, 404);
+
+  state.config = {};
+  const switched = await sharing.change("tailscale");
+  assert.equal(switched.mode, "tailscale");
+  assert.equal(switched.lan.active, false);
+  assert.equal(sharing.allowRelay(), false);
+  sharingRequested = true;
+  await sharing.activateRelay();
+  assert.equal(share.active, false);
+  assert.equal((await sharing.snapshot()).mode, "public");
+  assert.equal(sharing.allowRelay(), true);
+  assert.equal((await sharing.change("local")).mode, "local");
+});
+
+test("legacy Funnel is visible and only a dedicated Gateway mapping can be stopped", async () => {
+  let status = { connected: true, active: true, publicUrl: "https://gateway.test", hasOtherHandlers: true };
+  const sharing = createApiSharing({
+    gateway: () => enabledGateway,
+    platform: () => ({ sharingRequested: false }),
+    suspendRelay() {},
+    funnel: {
+      status: async () => status,
+      disable: async () => { status = { active: false }; return status; },
+    },
+  });
+  await sharing.inspectLegacy();
+  assert.equal((await sharing.snapshot()).mode, "legacy");
+  assert.equal(sharing.allowRelay(), false);
+  const blocked = await sharing.change("local");
+  assert.equal(blocked.error.code, "SHARING_STOP_FAILED");
+  assert.equal(blocked.mode, "legacy");
+  status.hasOtherHandlers = false;
+  assert.equal((await sharing.change("local")).mode, "local");
+  assert.equal(status.active, false);
 });

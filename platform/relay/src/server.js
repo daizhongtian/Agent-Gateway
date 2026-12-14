@@ -135,7 +135,7 @@ function openStream(record, request, response, route) {
   response.on("close", () => {
     if (!response.writableFinished) {
       sendControl(record.socket, envelope("CANCEL", id, { reason: "caller_closed" }));
-      closeStream(state);
+      closeStream(state, { cancelled: true });
     }
   });
   sendControl(record.socket, envelope("REQUEST_START", id, {
@@ -203,6 +203,7 @@ function initializeAgent(socket, admission) {
     sequence: 1,
     lastPongAt: Date.now(),
     streams: new Map(),
+    cancelled: new Map(),
     readyTimer: null,
   };
   record.readyTimer = setTimeout(() => socket.close(4002, "READY timeout"), 10_000);
@@ -255,6 +256,7 @@ async function handleAgentControl(record, frame) {
       return;
     case "WINDOW_UPDATE": {
       const state = requireStream(record, frame.streamId);
+      if (!state) return;
       const bytes = positiveFrameBytes(frame.payload?.bytes);
       if (frame.payload?.direction !== "request") throw new Error("invalid window direction");
       state.requestCredit = Math.min(WINDOW_BYTES * 2, state.requestCredit + bytes);
@@ -279,6 +281,7 @@ async function handleAgentControl(record, frame) {
       return;
     case "ERROR": {
       const state = requireStream(record, frame.streamId);
+      if (!state) return;
       failStream(state, 502, "LOCAL_GATEWAY_ERROR", "The desktop Gateway could not process the request.");
       return;
     }
@@ -291,9 +294,11 @@ function handleResponseBinary(record, frame) {
   if (frame.length < 17 || frame.length > MAX_CHUNK_BYTES + 16) throw new Error("invalid binary frame");
   const id = bytesToUuid(frame.subarray(0, 16));
   const state = requireStream(record, id);
+  if (!state) return;
   const chunk = frame.subarray(16);
   state.responseChain = state.responseChain.then(async () => {
-    if (state.closed || !state.responseStarted) throw new Error("response not started");
+    if (state.closed) return;
+    if (!state.responseStarted) throw new Error("response not started");
     state.responseBytes += chunk.length;
     if (state.responseBytes > MAX_RESPONSE_BYTES) throw new Error("response too large");
     if (!state.response.write(chunk)) await once(state.response, "drain");
@@ -303,7 +308,8 @@ function handleResponseBinary(record, frame) {
 
 function queueResponseControl(record, frame, operation) {
   const state = requireStream(record, frame.streamId);
-  state.responseChain = state.responseChain.then(() => operation(state))
+  if (!state) return;
+  state.responseChain = state.responseChain.then(() => state.closed ? undefined : operation(state))
     .catch((error) => failStream(state, 502, "INVALID_AGENT_RESPONSE", "The desktop returned an invalid response.", error));
 }
 
@@ -320,8 +326,19 @@ async function closeAgent(record) {
   }
 }
 
-function closeStream(state) {
+function closeStream(state, { cancelled = false } = {}) {
   if (state.closed) return;
+  if (cancelled) {
+    // A caller can disconnect while a response is still on the wire. Retire
+    // only this stream on this tunnel. Unknown IDs remain protocol errors.
+    const recent = state.record.cancelled;
+    const now = Date.now();
+    for (const [id, until] of recent) {
+      if (recent.size < 256 && until > now) break;
+      recent.delete(id);
+    }
+    recent.set(state.id, now + 60_000);
+  }
   state.closed = true;
   clearTimeout(state.deadline);
   streams.delete(state.id);
@@ -335,10 +352,11 @@ function failStream(state, status, code, message, _error = null) {
   if (!state.response.headersSent) writeError(state.response, status, code, message);
   else state.response.destroy();
   state.request.destroy();
-  closeStream(state);
+  closeStream(state, { cancelled: true });
 }
 
 function requireStream(record, id) {
+  if (record.cancelled.get(id) > Date.now()) return null;
   const state = record.streams.get(String(id || ""));
   if (!state || state.closed) throw new Error("unknown stream");
   return state;
